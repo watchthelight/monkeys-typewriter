@@ -29,6 +29,11 @@ class WordPool:
         self.max_size = max_size
         self.pos = pos_guesser
         self.counts: dict[str, int] = {}
+        # Phase 8D: split counts by source so source-purity gates can
+        # tell whether a word ever entered via random discovery vs was
+        # pre-seeded from a lexicon. counts == discovered + seeded.
+        self.discovered: dict[str, int] = {}
+        self.seeded: dict[str, int] = {}
         self.by_pos: dict[str, dict[str, int]] = collections.defaultdict(dict)
         self.recent: collections.deque[str] = collections.deque(maxlen=60)
         self.unique = 0
@@ -43,12 +48,17 @@ class WordPool:
         self._long_bias = max(0.0, float(long_word_bias))
         self._pref_len = max(1, int(preferred_word_len))
 
-    def add_many(self, words: list[str]) -> int:
+    def add_many(self, words: list[str], source: str = "discovered") -> int:
+        """Add words, attributing them to ``source`` (``discovered`` or
+        ``seeded``). Maintains both the totals (``counts``) and the
+        per-source counts so source-purity gates can ask whether a
+        candidate's words were ever produced by random discovery."""
         new_count = 0
         dirty = self._pos_dirty
         guess = self.pos.guess
         counts = self.counts
         by_pos = self.by_pos
+        bucket = self.discovered if source == "discovered" else self.seeded
         for w in words:
             tag = guess(w)
             if w in counts:
@@ -62,9 +72,45 @@ class WordPool:
                 if len(w) > len(self.longest):
                     self.longest = w
                 self._all_dirty = True
+            bucket[w] = bucket.get(w, 0) + 1
             dirty.add(tag)
             self.recent.append(w)
         if len(counts) > self.max_size:
+            self._evict()
+        return new_count
+
+    def add_counts(self, counts: dict[str, int],
+                   source: str = "discovered") -> int:
+        """Bulk-update counts from a {word: increment} mapping. Used by
+        the native engine which returns aggregate per-shard counts.
+        Returns the number of newly-introduced words."""
+        new_count = 0
+        dirty = self._pos_dirty
+        guess = self.pos.guess
+        own = self.counts
+        by_pos = self.by_pos
+        bucket = self.discovered if source == "discovered" else self.seeded
+        for w, inc in counts.items():
+            if inc <= 0:
+                continue
+            tag = guess(w)
+            if w in own:
+                own[w] += inc
+                by_pos[tag][w] = own[w]
+            else:
+                own[w] = inc
+                self.unique += 1
+                by_pos[tag][w] = inc
+                new_count += 1
+                if len(w) > len(self.longest):
+                    self.longest = w
+                self._all_dirty = True
+            bucket[w] = bucket.get(w, 0) + inc
+            dirty.add(tag)
+            # Recent: just sample one occurrence so the panel doesn't
+            # repeat a single word ``inc`` times.
+            self.recent.append(w)
+        if len(own) > self.max_size:
             self._evict()
         return new_count
 

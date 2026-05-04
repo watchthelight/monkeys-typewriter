@@ -32,6 +32,7 @@ from .scoring import (
     NoveltyScorer,
     ReadabilityScorer,
     SemanticScorer,
+    annotate_source_purity,
     compute_interest,
     compute_lexical_metrics,
 )
@@ -132,13 +133,11 @@ def run(cfg: Config) -> None:
     # discoveries drive real frequencies. For curated mode we bump the
     # initial counts so the lexicon outweighs random hits.
     if lex is not None and cfg.lexicon_mode in ("assisted", "curated"):
-        # Single bulk insert: O(N) word adds. Avoid the old N*zipf*4
-        # blow-up that swallowed bench windows.
         seed_count = 4 if cfg.lexicon_mode == "curated" else 1
         if seed_count == 1:
-            pool.add_many(list(lex.words))
+            pool.add_many(list(lex.words), source="seeded")
         else:
-            pool.add_many(list(lex.words) * seed_count)
+            pool.add_many(list(lex.words) * seed_count, source="seeded")
     if cfg.seed is not None:
         from .seeding import derive
         builder_rng = random.Random(derive(cfg.seed, "builder", 0))
@@ -241,6 +240,7 @@ def run(cfg: Config) -> None:
             cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
             cand.semantic_score = SemanticScorer.score(cand)
             cand.imageability_score = ImageabilityScorer.score(cand)
+            annotate_source_purity(cand, pool.discovered, cfg.lexicon_mode)
             metrics = compute_lexical_metrics(
                 cand, lex.syllables if lex is not None else None,
             )

@@ -37,6 +37,7 @@ from .scoring import (
     NoveltyScorer,
     ReadabilityScorer,
     SemanticScorer,
+    annotate_source_purity,
     compute_interest,
     compute_lexical_metrics,
 )
@@ -146,9 +147,9 @@ def run_native(cfg: Config) -> None:
     if lex is not None and cfg.lexicon_mode in ("assisted", "curated"):
         seed_count = 4 if cfg.lexicon_mode == "curated" else 1
         if seed_count == 1:
-            pool.add_many(list(lex.words))
+            pool.add_many(list(lex.words), source="seeded")
         else:
-            pool.add_many(list(lex.words) * seed_count)
+            pool.add_many(list(lex.words) * seed_count, source="seeded")
 
     if cfg.seed is not None:
         builder_rng = random.Random(derive(cfg.seed, "builder", 0))
@@ -194,6 +195,7 @@ def run_native(cfg: Config) -> None:
             cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
             cand.semantic_score = SemanticScorer.score(cand)
             cand.imageability_score = ImageabilityScorer.score(cand)
+            annotate_source_purity(cand, pool.discovered, cfg.lexicon_mode)
             metrics = compute_lexical_metrics(cand, syllables)
             cand.fog_score = metrics["fog_score"]
             cand.avg_word_len = metrics["avg_word_len"]

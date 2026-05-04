@@ -43,6 +43,15 @@ class SentenceCandidate:
     avg_content_word_len: float = 0.0
     long_word_count: int = 0
     complex_word_count: int = 0
+    # Phase 8D: source-purity bookkeeping. source_mode comes from
+    # cfg.lexicon_mode at scoring time; the word counts are computed
+    # against the WordPool's discovered/seeded splits.
+    source_mode: str = ""
+    discovered_word_count: int = 0
+    seeded_word_count: int = 0
+    discovered_content_word_count: int = 0
+    seeded_content_word_count: int = 0
+    discovered_ratio: float = 0.0
     classification: str = ""
     rendered: str = ""  # cached display form -- set once by attempt_sentences
 
@@ -487,6 +496,45 @@ class SemanticScorer:
             s += 5
 
         return max(0, min(100, s))
+
+
+_CONTENT_TAGS = frozenset({"NOUN", "VERB", "ADJ", "ADV"})
+
+
+def annotate_source_purity(cand: SentenceCandidate,
+                           discovered: dict[str, int],
+                           source_mode: str) -> None:
+    """Fill ``cand`` source-purity fields from a pool's discovered map.
+
+    A word counts as 'discovered' if ``discovered.get(w, 0) > 0`` -- i.e.
+    the random-text stream produced it at least once. Possessive
+    determiners like 'my' that the POSGuesser tagged PRON still count
+    as function words for the content/function split.
+    """
+    n = len(cand.words)
+    if n == 0:
+        cand.source_mode = source_mode
+        return
+    disc = 0
+    disc_content = 0
+    seed = 0
+    seed_content = 0
+    for w, p in zip(cand.words, cand.pos):
+        wl = w.lower()
+        if discovered.get(wl, 0) > 0:
+            disc += 1
+            if p in _CONTENT_TAGS:
+                disc_content += 1
+        else:
+            seed += 1
+            if p in _CONTENT_TAGS:
+                seed_content += 1
+    cand.source_mode = source_mode
+    cand.discovered_word_count = disc
+    cand.seeded_word_count = seed
+    cand.discovered_content_word_count = disc_content
+    cand.seeded_content_word_count = seed_content
+    cand.discovered_ratio = round(disc / n, 3)
 
 
 def compute_lexical_metrics(cand: SentenceCandidate,

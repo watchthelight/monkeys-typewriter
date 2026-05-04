@@ -53,11 +53,16 @@ class ResultSaver:
         if not self.dedup.add(key):
             return False
         ts = time.time()
+        # Phase 8D: txt prefix gains a source marker so manual reading
+        # of the corpus can spot how lexicon-influenced each line was.
         self.txt.write(
             f"[g{cand.score:>3} r{cand.read_score:>3} "
             f"c{cand.coherence_score:>3} n{cand.novelty_score:>3} "
             f"s{cand.semantic_score:>3} m{cand.imageability_score:>3} "
-            f"i{cand.interest_score:>3}] {rendered}\n"
+            f"i{cand.interest_score:>3} "
+            f"src:{int(cand.discovered_ratio*100):>3}% "
+            f"d{cand.discovered_word_count}/s{cand.seeded_word_count}] "
+            f"{rendered}\n"
         )
         record = {
             "timestamp": ts,
@@ -74,6 +79,12 @@ class ResultSaver:
             "avg_content_word_len": cand.avg_content_word_len,
             "long_word_count": cand.long_word_count,
             "complex_word_count": cand.complex_word_count,
+            "source_mode": cand.source_mode,
+            "discovered_word_count": cand.discovered_word_count,
+            "seeded_word_count": cand.seeded_word_count,
+            "discovered_content_word_count": cand.discovered_content_word_count,
+            "seeded_content_word_count": cand.seeded_content_word_count,
+            "discovered_ratio": cand.discovered_ratio,
             "readability_label": ReadabilityScorer.label(cand.read_score),
             "classification": cand.classification,
             "template": cand.template_name,
