@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,ui,mem]"
+
+      - name: Ruff
+        run: ruff check monkeys tests
+
+      - name: Pytest
+        run: pytest -q
+
+      - name: Benchmark smoke (1s)
+        run: |
+          python -m monkeys --workers 2 --batch-size 30000 --quiet \
+            --benchmark --seconds 1 --seed 1 \
+            --output /tmp/out.txt --jsonl /tmp/out.jsonl \
+            --chapter-output /tmp/chap.md --chapter-jsonl /tmp/chap.jsonl
+
+  pyright:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,ui,mem]"
+      - name: Pyright
+        run: pyright
