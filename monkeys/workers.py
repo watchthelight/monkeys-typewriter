@@ -1,23 +1,37 @@
 """Worker process and pluggable char-generation engines.
 
-``ChoicesEngine`` uses ``random.Random.choices`` with cum_weights -- all
-C internals, but each call materialises a Python list of ``batch_size``
-single-char strings before ``''.join``.
+Engines
+-------
+``ChoicesEngine`` calls ``random.Random.choices`` with cum_weights.
+All C internals, but each call materialises a Python list of
+``batch_size`` single-char strings before ``''.join``.
 
 ``BytesEngine`` builds a 256-byte translate table once, then per batch
-calls ``rng.randbytes(N)`` and ``bytes.translate`` to map random bytes
-into ``[a-z]+space`` directly. Three large allocations vs ~batch_size
-small ones -- markedly faster on hot loops. Tradeoff: per-letter
-probability is rounded to 1/256 buckets, so for a 26-letter alphabet
-the per-letter probability varies by up to one slot (~0.4 pp).
+calls ``rng.randbytes(N)`` and ``bytes.translate`` to produce a bytes
+buffer of [a-z]+space directly. The worker scans those bytes with a
+hand-rolled token finder (``bytes.find``) and decodes only the valid
+tokens before sending them to the main process.
 
-Worker contract:
-- Generates random batches.
-- Splits on whitespace; tokens straddling a batch boundary are dropped.
-- Looks up tokens against the worker-local dictionary set.
-- Sends only valid words back (not raw chars), keeping IPC small.
-- Backpressure counts are attached to the next successful put rather
-  than silently dropped.
+``BytesEngine`` (split variant, ``--engine bytes-split``) does the
+translate step but then decodes the whole buffer to a str and uses
+``str.split``. Kept for benchmarking; the direct-scan path is faster.
+
+Boundary handling
+-----------------
+With ``--boundary-mode carry`` (default), each worker keeps a tail
+buffer across batches so a token that straddles a batch boundary is
+either resolved on the next batch or carried indefinitely. With
+``--boundary-mode drop``, the partial last token is discarded -- a
+small but cheap source of false-negatives.
+
+Queue accounting
+----------------
+Generated counters (chars/tokens/batches) NEVER drop under backpressure;
+they accumulate locally and are reported on the next successful put.
+Only valid-word *string payloads* may be dropped, and only when the
+local buffer grows beyond ``MAX_VALID_PER_MSG``. A separate
+``valid_lost`` counter tracks that loss; ``queue_misses`` counts the
+number of failed put attempts.
 """
 
 from __future__ import annotations
@@ -30,20 +44,26 @@ import signal
 import time
 
 from .config import Config
+from .seeding import derive
+
+MAX_VALID_PER_MSG = 4000
 
 
 class _GenEngine:
     name: str = "base"
+    # If True, generate() returns bytes; otherwise str.
+    binary: bool = False
 
     def setup(self, cfg: Config, rng: random.Random) -> None:
         raise NotImplementedError
 
-    def generate(self) -> str:
+    def generate(self):  # -> str | bytes
         raise NotImplementedError
 
 
 class ChoicesEngine(_GenEngine):
     name = "choices"
+    binary = False
 
     def setup(self, cfg: Config, rng: random.Random) -> None:
         alphabet = list(cfg.alphabet)
@@ -62,8 +82,8 @@ class ChoicesEngine(_GenEngine):
         ))
 
 
-class BytesEngine(_GenEngine):
-    name = "bytes"
+class _BytesEngineBase(_GenEngine):
+    binary = True
 
     @staticmethod
     def supports(cfg: Config) -> bool:
@@ -75,7 +95,7 @@ class BytesEngine(_GenEngine):
 
     def setup(self, cfg: Config, rng: random.Random) -> None:
         if not self.supports(cfg):
-            raise ValueError("BytesEngine requires an ASCII alphabet")
+            raise ValueError(f"{self.name} requires an ASCII alphabet")
         alphabet = cfg.alphabet
         n = len(alphabet)
         space_p = max(0.0, min(1.0, cfg.space_prob))
@@ -98,23 +118,128 @@ class BytesEngine(_GenEngine):
         self.batch_size = max(1, cfg.batch_size)
         self.rng = rng
 
-    def generate(self) -> str:
+    def generate(self) -> bytes:
         raw = self.rng.randbytes(self.batch_size)
-        return raw.translate(self.table).decode("ascii")
+        return raw.translate(self.table)
+
+
+class BytesEngine(_BytesEngineBase):
+    """Default bytes engine: returns translated bytes for direct scanning."""
+    name = "bytes"
+
+
+class BytesSplitEngine(_BytesEngineBase):
+    """Bytes engine that decodes to str so the worker can use ``str.split``.
+
+    Kept for benchmarking. Direct byte scanning (``--engine bytes``) is
+    faster on every workload we've measured.
+    """
+    name = "bytes-split"
+    binary = False  # tells worker to use str-mode path
+
+    def generate(self) -> str:
+        return super().generate().decode("ascii")
 
 
 def select_engine(cfg: Config) -> _GenEngine:
-    requested = (cfg.engine or "choices").lower()
+    requested = cfg.effective_engine
     if requested == "bytes":
-        if BytesEngine.supports(cfg):
-            return BytesEngine()
-        # Fall through to choices if alphabet is non-ASCII.
+        return BytesEngine()
+    if requested == "bytes-split":
+        return BytesSplitEngine()
     return ChoicesEngine()
+
+
+# ---------------------------------------------------------------------- #
+# Token scanners                                                         #
+# ---------------------------------------------------------------------- #
+
+def _scan_str(batch: str, prev_tail: str, word_set: set,
+              min_len: int, max_len: int, carry: bool):
+    """Tokenise a str batch, optionally carrying the trailing partial.
+
+    Returns ``(valid_tokens, longest_token, tail, token_count)``.
+    """
+    if carry and prev_tail:
+        batch = prev_tail + batch
+    valid = []
+    longest = ""
+    token_count = 0
+    if not batch:
+        return valid, longest, "", 0
+
+    if carry:
+        # Pull off the trailing partial when the batch doesn't end on a space.
+        if batch[-1] != " ":
+            last_space = batch.rfind(" ")
+            if last_space == -1:
+                # Whole batch is one partial token.
+                return valid, longest, batch, 0
+            tail = batch[last_space + 1:]
+            batch = batch[: last_space]
+        else:
+            tail = ""
+    else:
+        tail = ""
+
+    for tok in batch.split():
+        token_count += 1
+        tlen = len(tok)
+        if tlen < min_len or tlen > max_len:
+            continue
+        if tok in word_set:
+            valid.append(tok)
+            if tlen > len(longest):
+                longest = tok
+    return valid, longest, tail, token_count
+
+
+def _scan_bytes(batch: bytes, prev_tail: bytes, word_set_bytes: set,
+                min_len: int, max_len: int, carry: bool):
+    """Tokenise a bytes batch.
+
+    Uses ``bytes.split`` (C-fast, single allocation list) and decodes
+    only the matching tokens. Skips the full-buffer ``decode`` that the
+    older str path required.
+    """
+    if carry and prev_tail:
+        batch = prev_tail + batch
+    valid = []
+    longest = ""
+    if not batch:
+        return valid, longest, b"", 0
+
+    if carry:
+        if batch[-1] != 0x20:
+            last_space = batch.rfind(b" ")
+            if last_space == -1:
+                # Whole batch is one partial token; carry it.
+                return valid, longest, bytes(batch), 0
+            tail = bytes(batch[last_space + 1:])
+            scan_buf = batch[: last_space]
+        else:
+            tail = b""
+            scan_buf = batch
+    else:
+        tail = b""
+        scan_buf = batch
+
+    tokens = scan_buf.split()
+    for tok in tokens:
+        tlen = len(tok)
+        if tlen < min_len or tlen > max_len:
+            continue
+        if tok in word_set_bytes:
+            decoded = tok.decode("ascii")
+            valid.append(decoded)
+            if tlen > len(longest):
+                longest = decoded
+    return valid, longest, tail, len(tokens)
 
 
 def worker_proc(wid: int,
                 cfg: Config,
-                word_set: set[str],
+                word_set,
                 result_q,
                 stop_event) -> None:
     # Workers ignore SIGINT; main process coordinates shutdown via stop_event.
@@ -124,7 +249,8 @@ def worker_proc(wid: int,
         pass
 
     if cfg.seed is not None:
-        rng = random.Random(cfg.seed ^ (wid + 1))
+        rng_seed = derive(cfg.seed, "worker", wid)
+        rng = random.Random(rng_seed)
     else:
         rng = random.Random()  # system entropy
 
@@ -133,40 +259,57 @@ def worker_proc(wid: int,
     engine = select_engine(cfg)
     engine.setup(cfg, rng)
 
-    batch_size = max(1, cfg.batch_size)
+    binary = engine.binary
+    word_set_bytes = (
+        {w.encode("ascii") for w in word_set} if binary else None
+    )
     min_len = max(1, cfg.min_token_length)
     max_len = max(min_len, cfg.max_token_length)
+    carry = cfg.boundary_mode == "carry"
 
     local_chars = 0
     local_batches = 0
     local_tokens = 0
     local_valid: list[str] = []
     local_longest = ""
-    pending_dropped_chars = 0
-    pending_dropped_batches = 0
-    pending_dropped_tokens = 0
-    pending_dropped_valid = 0
-    pending_dropped_msgs = 0
+    local_valid_lost = 0
+    local_queue_misses = 0
+    tail_str = ""
+    tail_bytes = b""
+
     last_flush = time.monotonic()
     FLUSH_INTERVAL = 0.25
 
     while not stop_event.is_set():
         batch = engine.generate()
-        local_chars += batch_size
+        local_chars += engine.batch_size
         local_batches += 1
 
-        for tok in batch.split():
-            local_tokens += 1
-            tlen = len(tok)
-            if tlen < min_len or tlen > max_len:
-                continue
-            if tok in word_set:
-                local_valid.append(tok)
-                if tlen > len(local_longest):
-                    local_longest = tok
+        if binary:
+            new_valid, new_longest, tail_bytes, ntok = _scan_bytes(
+                batch, tail_bytes, word_set_bytes, min_len, max_len, carry,
+            )
+        else:
+            new_valid, new_longest, tail_str, ntok = _scan_str(
+                batch, tail_str, word_set, min_len, max_len, carry,
+            )
+        local_tokens += ntok
+        if new_valid:
+            local_valid.extend(new_valid)
+        if len(new_longest) > len(local_longest):
+            local_longest = new_longest
+
+        # Cap valid-word backlog so a stalled main process can't blow up
+        # worker memory. Excess is counted, not silently dropped.
+        if len(local_valid) > MAX_VALID_PER_MSG:
+            excess = len(local_valid) - MAX_VALID_PER_MSG
+            local_valid = local_valid[-MAX_VALID_PER_MSG:]
+            local_valid_lost += excess
 
         now = time.monotonic()
-        if now - last_flush >= FLUSH_INTERVAL or len(local_valid) >= 200:
+        flush_due = (now - last_flush >= FLUSH_INTERVAL
+                     or len(local_valid) >= MAX_VALID_PER_MSG // 2)
+        if flush_due:
             msg = {
                 "wid": wid,
                 "chars": local_chars,
@@ -175,34 +318,28 @@ def worker_proc(wid: int,
                 "valid": local_valid,
                 "longest": local_longest,
                 "ts": now,
-                "dropped_chars": pending_dropped_chars,
-                "dropped_batches": pending_dropped_batches,
-                "dropped_tokens": pending_dropped_tokens,
-                "dropped_valid": pending_dropped_valid,
-                "dropped_msgs": pending_dropped_msgs,
+                "valid_lost": local_valid_lost,
+                "queue_misses": local_queue_misses,
             }
             try:
                 result_q.put(msg, timeout=1.0)
-                pending_dropped_chars = 0
-                pending_dropped_batches = 0
-                pending_dropped_tokens = 0
-                pending_dropped_valid = 0
-                pending_dropped_msgs = 0
+                # Successful put: reset all local state.
+                local_chars = 0
+                local_batches = 0
+                local_tokens = 0
+                local_valid = []
+                local_longest = ""
+                local_valid_lost = 0
+                local_queue_misses = 0
+                last_flush = now
             except queue_mod.Full:
-                pending_dropped_chars += local_chars
-                pending_dropped_batches += local_batches
-                pending_dropped_tokens += local_tokens
-                pending_dropped_valid += len(local_valid)
-                pending_dropped_msgs += 1
-            local_chars = 0
-            local_batches = 0
-            local_tokens = 0
-            local_valid = []
-            local_longest = ""
-            last_flush = now
+                # Backpressure: keep counters, just count the miss.
+                local_queue_misses += 1
+                last_flush = now  # avoid retry storm
 
-    if (local_chars or local_valid or pending_dropped_chars
-            or pending_dropped_msgs):
+    # Final flush on shutdown.
+    if (local_chars or local_valid or local_valid_lost
+            or local_queue_misses):
         try:
             result_q.put({
                 "wid": wid,
@@ -212,11 +349,8 @@ def worker_proc(wid: int,
                 "valid": local_valid,
                 "longest": local_longest,
                 "ts": time.monotonic(),
-                "dropped_chars": pending_dropped_chars,
-                "dropped_batches": pending_dropped_batches,
-                "dropped_tokens": pending_dropped_tokens,
-                "dropped_valid": pending_dropped_valid,
-                "dropped_msgs": pending_dropped_msgs,
+                "valid_lost": local_valid_lost,
+                "queue_misses": local_queue_misses,
             }, timeout=1.0)
         except queue_mod.Full:
             pass

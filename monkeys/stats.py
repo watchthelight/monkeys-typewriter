@@ -32,11 +32,11 @@ class GlobalStats:
     total_batches: int = 0
     total_tokens: int = 0
     total_valid: int = 0
-    dropped_chars: int = 0
-    dropped_tokens: int = 0
-    dropped_batches: int = 0
-    dropped_valid: int = 0
-    dropped_messages: int = 0
+    # Backpressure: only valid-word string payloads can be lost (when the
+    # worker's local buffer overflows during sustained queue pressure).
+    # Generated counters never drop -- they wait for the next put.
+    valid_lost: int = 0
+    queue_misses: int = 0
     candidate_sentences: int = 0
     readability_passes: int = 0
     plausible_sentences: int = 0

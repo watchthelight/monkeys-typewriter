@@ -58,8 +58,10 @@ def parse_args(argv: list[str]) -> Config:
                    help="create a timestamped subdirectory under this path "
                         "and write all outputs there")
     p.add_argument("--engine", type=str, default="bytes",
-                   choices=["choices", "bytes"],
-                   help="char generation engine (default: bytes)")
+                   choices=["choices", "bytes", "bytes-split"],
+                   help="char generation engine (default: bytes; "
+                        "bytes-split kept for benchmarking the older "
+                        "decode+str.split path)")
     p.add_argument("--benchmark", action="store_true",
                    help="run for --seconds then auto-stop and print stats")
     p.add_argument("--seconds", dest="benchmark_seconds", type=float, default=10.0,
@@ -67,6 +69,14 @@ def parse_args(argv: list[str]) -> Config:
     p.add_argument("--sentence-mode", type=str, default="pool",
                    choices=["pool", "stream", "hybrid"],
                    help="sentence sourcing mode (default: pool)")
+    p.add_argument("--boundary-mode", type=str, default="carry",
+                   choices=["carry", "drop"],
+                   help="how to handle tokens straddling batch boundaries "
+                        "(default: carry)")
+    p.add_argument("--chapter-mode", type=str, default="bucket",
+                   choices=["bucket", "theme", "anthology"],
+                   help="how to bucket saved sentences into chapters "
+                        "(default: bucket)")
     p.add_argument("--no-rich", action="store_true",
                    help="disable rich UI; use plain text")
     p.add_argument("--quiet", action="store_true",
@@ -98,6 +108,8 @@ def parse_args(argv: list[str]) -> Config:
         benchmark=args.benchmark,
         benchmark_seconds=args.benchmark_seconds,
         sentence_mode=args.sentence_mode,
+        boundary_mode=args.boundary_mode,
+        chapter_mode=args.chapter_mode,
         no_rich=args.no_rich,
         quiet=args.quiet,
         seed=args.seed,
@@ -106,6 +118,11 @@ def parse_args(argv: list[str]) -> Config:
 
 def main(argv: list[str] | None = None) -> int:
     cfg = parse_args(argv if argv is not None else sys.argv[1:])
+    try:
+        cfg.validate()
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
     run(cfg)
     return 0
 

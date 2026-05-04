@@ -59,12 +59,20 @@ def run(cfg: Config) -> None:
     word_set, dict_source = DictionaryLoader.load(
         cfg.dictionary, cfg.min_token_length, cfg.max_token_length,
     )
+    eff_engine = cfg.effective_engine
     if not cfg.quiet:
         print(f"[monkeys] dictionary: {dict_source} ({len(word_set):,} words)",
               file=sys.stderr)
-        print(f"[monkeys] workers: {cfg.workers}   batch_size: {cfg.batch_size:,}"
-              f"   space_prob: {cfg.space_prob}   engine: {cfg.engine}",
-              file=sys.stderr)
+        engine_note = (
+            eff_engine if eff_engine == cfg.engine
+            else f"{eff_engine} (fallback from {cfg.engine!r})"
+        )
+        print(
+            f"[monkeys] workers: {cfg.workers}   batch_size: {cfg.batch_size:,}"
+            f"   space_prob: {cfg.space_prob}   engine: {engine_note}"
+            f"   boundary: {cfg.boundary_mode}",
+            file=sys.stderr,
+        )
 
     # Shared coordination primitives.
     ctx = mp.get_context("spawn") if sys.platform == "win32" else mp.get_context()
@@ -88,10 +96,12 @@ def run(cfg: Config) -> None:
     }
     pos = POSGuesser()
     pool = WordPool(cfg.max_word_pool, pos)
-    builder = SentenceBuilder(
-        pool, pos,
-        random.Random(cfg.seed) if cfg.seed is not None else random.Random(),
-    )
+    if cfg.seed is not None:
+        from .seeding import derive
+        builder_rng = random.Random(derive(cfg.seed, "builder", 0))
+    else:
+        builder_rng = random.Random()
+    builder = SentenceBuilder(pool, pos, builder_rng)
     saver = ResultSaver(cfg.output, cfg.jsonl, append=cfg.append)
     chapters = ChapterAccumulator(
         cfg.sentences_per_chapter, cfg.chapter_output, cfg.chapter_jsonl, pos,
@@ -146,12 +156,9 @@ def run(cfg: Config) -> None:
             gs.total_tokens += msg["tokens"]
             gs.total_valid += len(valids)
 
-            # Backpressure attribution.
-            gs.dropped_chars += msg.get("dropped_chars", 0)
-            gs.dropped_batches += msg.get("dropped_batches", 0)
-            gs.dropped_tokens += msg.get("dropped_tokens", 0)
-            gs.dropped_valid += msg.get("dropped_valid", 0)
-            gs.dropped_messages += msg.get("dropped_msgs", 0)
+            # Backpressure attribution: only valid-word strings can be lost.
+            gs.valid_lost += msg.get("valid_lost", 0)
+            gs.queue_misses += msg.get("queue_misses", 0)
 
             rates["chars"].add(msg["chars"])
             rates["tokens"].add(msg["tokens"])
@@ -321,7 +328,8 @@ def print_final_report(cfg: Config, gs: GlobalStats, chapter_count: int,
     avg_cps = gs.total_chars / runtime
     lines.append(f"  runtime              : {fmt_runtime(runtime)}")
     lines.append(f"  workers used         : {cfg.workers}")
-    lines.append(f"  engine               : {cfg.engine}")
+    lines.append(f"  engine               : {cfg.effective_engine}")
+    lines.append(f"  boundary mode        : {cfg.boundary_mode}")
     lines.append(f"  total chars          : {fmt_int(gs.total_chars)}")
     lines.append(f"  avg chars/sec        : {fmt_rate(avg_cps)}")
     lines.append(f"  total batches        : {fmt_int(gs.total_batches)}")
@@ -342,11 +350,10 @@ def print_final_report(cfg: Config, gs: GlobalStats, chapter_count: int,
         f"{gs.best_read_grammar}/{gs.best_read_score}"
     )
     lines.append(f"  best (saved) sentence: {gs.best_read_sentence or '-'}")
-    if gs.dropped_messages or gs.dropped_chars:
+    if gs.queue_misses or gs.valid_lost:
         lines.append(
-            f"  queue drops          : {fmt_int(gs.dropped_messages)} msgs / "
-            f"{fmt_int(gs.dropped_chars)} chars / "
-            f"{fmt_int(gs.dropped_valid)} valid words"
+            f"  queue misses         : {fmt_int(gs.queue_misses)}  "
+            f"(valid words lost: {fmt_int(gs.valid_lost)})"
         )
     rss = process_rss_mb()
     if rss is not None:
