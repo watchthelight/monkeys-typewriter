@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monkeys-typewriter"
+version = "0.4.0"
+description = "Monkeys at typewriters: random text -> real words -> scored sentences -> chapters."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+ui = ["rich>=13.0"]
+mem = ["psutil>=5.9"]
+dev = [
+    "pytest>=7",
+    "ruff>=0.5",
+    "pyright>=1.1",
+]
+
+[project.scripts]
+monkeys = "monkeys.__main__:main"
+
+[tool.setuptools]
+packages = ["monkeys"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+extend-exclude = ["build", "dist", "*.egg-info"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort
+    "B",    # flake8-bugbear
+    "UP",   # pyupgrade
+]
+ignore = [
+    "E501",  # line too long -- enforced via formatter, not linter
+    "B008",  # function calls in defaults -- intentional for dataclasses
+]
+
+[tool.ruff.lint.per-file-ignores]
+"monkeys/dictionary.py" = ["E501"]   # embedded word list
+"tests/*" = ["B011"]                 # asserts in tests
+
+[tool.pyright]
+include = ["monkeys", "tests"]
+exclude = ["**/__pycache__", "build", "dist"]
+pythonVersion = "3.9"
+typeCheckingMode = "basic"
+reportMissingTypeStubs = false
+reportPrivateUsage = false
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false

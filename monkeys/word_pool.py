@@ -1,0 +1,118 @@
+"""Word pool: frequency-tracked dictionary with cached per-POS samplers.
+
+Sampling is hot (every sentence build hits sample_pos several times).
+Rebuilding ``list(bucket.keys())`` and a weight vector each call is
+expensive once the pool gets big. Each POS bucket is marked dirty on
+mutation and lazily rebuilt the next time it is sampled. Rebuild cost
+is amortised across many samples; the cumulative-weight array enables
+a single ``random.choices`` call with no per-sample list construction.
+
+Eviction: when the pool grows past ``max_size``, drop the least-frequent
+~25% of words to keep memory bounded.
+"""
+
+from __future__ import annotations
+
+import collections
+import math
+import random
+
+from .pos import POSGuesser
+
+
+class WordPool:
+    def __init__(self, max_size: int, pos_guesser: POSGuesser) -> None:
+        self.max_size = max_size
+        self.pos = pos_guesser
+        self.counts: dict[str, int] = {}
+        self.by_pos: dict[str, dict[str, int]] = collections.defaultdict(dict)
+        self.recent: collections.deque[str] = collections.deque(maxlen=60)
+        self.unique = 0
+        self.longest = ""
+        self._pos_words: dict[str, list[str]] = {}
+        self._pos_cum: dict[str, list[float]] = {}
+        self._pos_dirty: set[str] = set()
+        self._all_words: list[str] = []
+        self._all_dirty: bool = True
+
+    def add_many(self, words: list[str]) -> int:
+        new_count = 0
+        dirty = self._pos_dirty
+        guess = self.pos.guess
+        counts = self.counts
+        by_pos = self.by_pos
+        for w in words:
+            tag = guess(w)
+            if w in counts:
+                counts[w] += 1
+                by_pos[tag][w] = counts[w]
+            else:
+                counts[w] = 1
+                self.unique += 1
+                by_pos[tag][w] = 1
+                new_count += 1
+                if len(w) > len(self.longest):
+                    self.longest = w
+                self._all_dirty = True
+            dirty.add(tag)
+            self.recent.append(w)
+        if len(counts) > self.max_size:
+            self._evict()
+        return new_count
+
+    def _evict(self) -> None:
+        if not self.counts:
+            return
+        target = max(1, self.max_size - self.max_size // 4)
+        items = sorted(self.counts.items(), key=lambda kv: kv[1])
+        to_drop = len(items) - target
+        if to_drop <= 0:
+            return
+        dirty_tags: set[str] = set()
+        for w, _ in items[:to_drop]:
+            self.counts.pop(w, None)
+            tag = self.pos.guess(w)
+            self.by_pos.get(tag, {}).pop(w, None)
+            dirty_tags.add(tag)
+        self._pos_dirty.update(dirty_tags)
+        self._all_dirty = True
+        self.unique = len(self.counts)
+
+    def _rebuild_pos(self, tag: str) -> None:
+        bucket = self.by_pos.get(tag)
+        if not bucket:
+            self._pos_words[tag] = []
+            self._pos_cum[tag] = []
+            self._pos_dirty.discard(tag)
+            return
+        words = list(bucket.keys())
+        cum: list[float] = []
+        running = 0.0
+        for w in words:
+            running += math.sqrt(bucket[w])
+            cum.append(running)
+        self._pos_words[tag] = words
+        self._pos_cum[tag] = cum
+        self._pos_dirty.discard(tag)
+
+    def sample_pos(self, tag: str, rng: random.Random,
+                   prefer_frequent: bool = True) -> str | None:
+        bucket = self.by_pos.get(tag)
+        if not bucket:
+            return None
+        if tag in self._pos_dirty or tag not in self._pos_words:
+            self._rebuild_pos(tag)
+        words = self._pos_words[tag]
+        if not words:
+            return None
+        if not prefer_frequent or len(words) < 4:
+            return rng.choice(words)
+        return rng.choices(words, cum_weights=self._pos_cum[tag], k=1)[0]
+
+    def random_word(self, rng: random.Random) -> str | None:
+        if not self.counts:
+            return None
+        if self._all_dirty:
+            self._all_words = list(self.counts.keys())
+            self._all_dirty = False
+        return rng.choice(self._all_words)

@@ -1,0 +1,379 @@
+"""Sentence candidate plus the scoring rubrics.
+
+Five orthogonal 0..100 scores describe each candidate:
+
+- ``grammar``       (``GrammarScorer``) -- structural shape: subject/verb
+  presence, article/prep phrasing, length, no impossible adjacents.
+- ``readability``   (``ReadabilityScorer``) -- whether it reads: bigram
+  quality, pronoun agreement, content-word repetition, unknown density.
+- ``coherence``     (``CoherenceScorer``) -- internal consistency:
+  bigram-quality ratio + word-uniqueness ratio.
+- ``novelty``       (``NoveltyScorer``) -- inverse-frequency from the
+  word pool. A sentence built from rare words scores higher.
+- ``interestingness`` (``compute_interest``) -- a weighted blend that
+  rewards "structurally sound but not too plain".
+
+``GrammarScorer.render`` also enforces a/an article agreement when
+producing the human-readable form.
+"""
+
+from __future__ import annotations
+
+import collections
+import math
+from dataclasses import dataclass
+
+_VOWELS = frozenset("aeiou")
+
+
+@dataclass
+class SentenceCandidate:
+    words: list[str]
+    pos: list[str]
+    template_name: str
+    score: int = 0
+    read_score: int = 0
+    coherence_score: int = 0
+    novelty_score: int = 0
+    interest_score: int = 0
+    classification: str = ""
+    rendered: str = ""  # cached display form -- set once by attempt_sentences
+
+    @property
+    def text(self) -> str:
+        return " ".join(self.words)
+
+
+class GrammarScorer:
+    @staticmethod
+    def score(cand: SentenceCandidate) -> int:
+        words = cand.words
+        pos = cand.pos
+        n = len(words)
+        s = 30  # neutral starting point
+
+        if 3 <= n <= 9:
+            s += 10
+        elif 10 <= n <= 12:
+            s += 5
+        elif n == 2:
+            s -= 5
+        else:
+            s -= 15
+
+        has_subject = any(p in ("PRON", "NOUN") for p in pos[: max(2, n // 2 + 1)])
+        has_verb = any(p in ("VERB", "AUX") for p in pos)
+        if has_subject:
+            s += 15
+        if has_verb:
+            s += 15
+
+        if has_subject and has_verb:
+            first_subj = next((i for i, p in enumerate(pos)
+                              if p in ("PRON", "NOUN")), -1)
+            first_verb = next((i for i, p in enumerate(pos)
+                              if p in ("VERB", "AUX")), -1)
+            if 0 <= first_subj < first_verb:
+                s += 10
+
+        for i, p in enumerate(pos):
+            if p == "ART":
+                if i + 1 < n and pos[i + 1] == "NOUN":
+                    s += 5
+                elif i + 2 < n and pos[i + 1] == "ADJ" and pos[i + 2] == "NOUN":
+                    s += 5
+                else:
+                    s -= 6
+
+        for i, p in enumerate(pos):
+            if p == "PREP":
+                if i + 1 < n and pos[i + 1] in ("NOUN", "PRON", "ART"):
+                    s += 5
+                else:
+                    s -= 5
+
+        if len(set(words)) < n - 1:
+            s -= 10
+
+        for i in range(n - 1):
+            a, b = pos[i], pos[i + 1]
+            if a == "ART" and b == "ART":
+                s -= 8
+            if a == "PREP" and b == "PREP":
+                s -= 8
+            if a == "ART" and b == "VERB":
+                s -= 5
+            if a == "ART" and b == "PREP":
+                s -= 5
+            if a == "CONJ" and b == "CONJ":
+                s -= 6
+
+        unk = pos.count("UNK")
+        if unk == 0:
+            s += 8
+        elif unk >= max(2, n // 2):
+            s -= 10
+
+        if pos and pos[0] == "VERB":
+            s -= 3
+
+        if pos and pos[-1] in ("NOUN", "ADV"):
+            s += 3
+
+        return max(0, min(100, s))
+
+    @staticmethod
+    def classify(score: int) -> str:
+        if score < 30:
+            return "nonsense"
+        if score < 50:
+            return "word_salad"
+        if score < 70:
+            return "weak_phrase"
+        if score < 85:
+            return "plausible_sentence"
+        return "strong_sentence"
+
+    @staticmethod
+    def render(words: list[str]) -> str:
+        """Cap, punctuate, and fix a/an article agreement."""
+        if not words:
+            return ""
+        # Article agreement: "a" before consonant-initial words, "an"
+        # before vowel-initial words. Case is preserved on the surface
+        # via the capitalisation pass below.
+        fixed = list(words)
+        for i, w in enumerate(fixed):
+            if w in ("a", "an") and i + 1 < len(fixed):
+                nxt = fixed[i + 1]
+                if nxt and nxt[0] in _VOWELS:
+                    fixed[i] = "an"
+                else:
+                    fixed[i] = "a"
+        text = " ".join(fixed)
+        text = text[0].upper() + text[1:]
+        if not text.endswith((".", "!", "?")):
+            text += "."
+        return text
+
+
+class ReadabilityScorer:
+    PRON_AUX_OK: dict[str, set[str]] = {
+        "i": {"am", "was", "have", "had", "do", "did", "can", "could",
+              "will", "would", "may", "might", "must", "shall", "should"},
+        "he": {"is", "was", "has", "had", "does", "did", "can", "could",
+               "will", "would", "may", "might", "must", "should"},
+        "she": {"is", "was", "has", "had", "does", "did", "can", "could",
+                "will", "would", "may", "might", "must", "should"},
+        "it": {"is", "was", "has", "had", "does", "did", "can", "could",
+               "will", "would", "may", "might", "must", "should"},
+        "we": {"are", "were", "have", "had", "do", "did", "can", "could",
+               "will", "would", "may", "might", "must", "should"},
+        "they": {"are", "were", "have", "had", "do", "did", "can", "could",
+                 "will", "would", "may", "might", "must", "should"},
+        "you": {"are", "were", "have", "had", "do", "did", "can", "could",
+                "will", "would", "may", "might", "must", "should"},
+    }
+
+    GOOD_BIGRAMS: set[tuple[str, str]] = {
+        ("ART", "NOUN"), ("ART", "ADJ"),
+        ("ADJ", "NOUN"),
+        ("NOUN", "VERB"), ("NOUN", "AUX"),
+        ("NOUN", "PREP"), ("NOUN", "CONJ"),
+        ("AUX", "VERB"), ("AUX", "ADJ"), ("AUX", "ART"),
+        ("AUX", "PREP"), ("AUX", "ADV"),
+        ("VERB", "ART"), ("VERB", "NOUN"),
+        ("VERB", "ADV"), ("VERB", "PREP"), ("VERB", "CONJ"),
+        ("PREP", "ART"), ("PREP", "NOUN"), ("PREP", "PRON"),
+        ("PRON", "VERB"), ("PRON", "AUX"),
+        ("CONJ", "ART"), ("CONJ", "PRON"),
+        ("CONJ", "NOUN"), ("CONJ", "VERB"),
+        ("ADV", "VERB"), ("ADV", "ADJ"),
+    }
+
+    BAD_BIGRAMS: set[tuple[str, str]] = {
+        ("ART", "VERB"), ("ART", "AUX"), ("ART", "PREP"),
+        ("ART", "CONJ"), ("ART", "ART"),
+        ("PREP", "PREP"), ("PREP", "VERB"), ("PREP", "AUX"),
+        ("PREP", "CONJ"),
+        ("PRON", "ART"), ("PRON", "NOUN"), ("PRON", "PRON"),
+        ("VERB", "VERB"), ("VERB", "AUX"),
+        ("AUX", "AUX"),
+        ("CONJ", "CONJ"), ("CONJ", "PREP"),
+        ("ADJ", "VERB"), ("ADJ", "AUX"),
+    }
+
+    CONTENT_TAGS = frozenset({"NOUN", "VERB", "ADJ", "ADV"})
+    OBJECT_PRONS = frozenset({"me", "him", "us", "them"})
+    POSS_DETS = frozenset({"my", "your", "his", "its", "our", "their", "her"})
+    SUBJECT_PRONS = frozenset({"i", "you", "he", "she", "it", "we", "they"})
+
+    @classmethod
+    def score(cls, cand: SentenceCandidate) -> int:
+        words = cand.words
+        pos = cand.pos
+        n = len(words)
+        if n < 3:
+            return 10
+        if n > 14:
+            return 25
+
+        s = 50
+
+        # Bigram quality. Possessive determiners are tagged PRON but
+        # behave like ARTs; treat their following bigram by determiner
+        # rules and let the dedicated POSS_DET block penalise misuse.
+        good = bad = 0
+        for i in range(n - 1):
+            if pos[i] == "PRON" and words[i] in cls.POSS_DETS:
+                if pos[i + 1] in ("NOUN", "ADJ"):
+                    good += 1
+                continue
+            bg = (pos[i], pos[i + 1])
+            if bg in cls.GOOD_BIGRAMS:
+                good += 1
+            elif bg in cls.BAD_BIGRAMS:
+                bad += 1
+        s += good * 5
+        s -= bad * 10
+
+        # Pronoun-auxiliary agreement.
+        for i in range(n - 1):
+            if pos[i] == "PRON" and pos[i + 1] == "AUX":
+                allowed = cls.PRON_AUX_OK.get(words[i])
+                if allowed is not None and words[i + 1] not in allowed:
+                    s -= 25
+
+        # Object pronouns can never be subjects.
+        for i in range(n - 1):
+            if words[i] in cls.OBJECT_PRONS and pos[i + 1] in ("AUX", "VERB"):
+                s -= 25
+
+        # Possessive determiners must lead a noun phrase.
+        for i in range(n):
+            if words[i] in cls.POSS_DETS:
+                if i + 1 >= n:
+                    s -= 12
+                    continue
+                nxt = pos[i + 1]
+                if nxt == "NOUN":
+                    pass
+                elif nxt == "ADJ" and i + 2 < n and pos[i + 2] == "NOUN":
+                    pass
+                else:
+                    s -= 15
+
+        # Content-word repetition (the anti-loop heuristic).
+        content = [w for w, p in zip(words, pos) if p in cls.CONTENT_TAGS]
+        if content:
+            counter = collections.Counter(content)
+            for _w, c in counter.items():
+                if c >= 3:
+                    s -= 25
+                elif c == 2:
+                    s -= 8
+
+        unk = pos.count("UNK")
+        if unk == 0:
+            s += 5
+        elif unk >= 2:
+            s -= 12 * (unk - 1)
+
+        verb_count = pos.count("VERB")
+        if verb_count >= 2 and "CONJ" not in pos:
+            s -= 10
+
+        first_subj = next((i for i, p in enumerate(pos)
+                          if p in ("NOUN", "PRON")), -1)
+        first_verb = next((i for i, p in enumerate(pos)
+                          if p in ("VERB", "AUX")), -1)
+        if 0 <= first_subj < first_verb:
+            s += 8
+        elif first_verb >= 0 and first_subj < 0:
+            s -= 10
+
+        if first_verb < 0:
+            s -= 18
+
+        return max(0, min(100, s))
+
+    @staticmethod
+    def label(score: int) -> str:
+        if score < 30:
+            return "unreadable"
+        if score < 50:
+            return "rough"
+        if score < 70:
+            return "passable"
+        if score < 85:
+            return "readable"
+        return "fluent"
+
+
+class CoherenceScorer:
+    """How well do adjacent items belong together?
+
+    Combines bigram-quality density (good - bad / (n-1)) with the ratio
+    of unique words. Insensitive to length on its own, but length-driven
+    quality penalties are picked up by the bigram component.
+    """
+
+    @staticmethod
+    def score(cand: SentenceCandidate) -> int:
+        n = len(cand.pos)
+        if n < 2:
+            return 0
+        good = bad = 0
+        for i in range(n - 1):
+            bg = (cand.pos[i], cand.pos[i + 1])
+            if bg in ReadabilityScorer.GOOD_BIGRAMS:
+                good += 1
+            elif bg in ReadabilityScorer.BAD_BIGRAMS:
+                bad += 1
+        # bigram component in [-1, 1] then normalised to [0, 1]
+        bigram = (good - bad) / (n - 1)
+        bigram_norm = max(0.0, min(1.0, (bigram + 1.0) / 2.0))
+        unique_ratio = len(set(cand.words)) / n
+        score = 0.6 * bigram_norm + 0.4 * unique_ratio
+        return int(round(100 * score))
+
+
+class NoveltyScorer:
+    """Inverse pool-frequency: a sentence built from rare words scores
+    higher. Words absent from the pool count as the rarest possible.
+
+    Tradeoff: novelty is brittle early in a run when the pool is small
+    and every word is rare. Worth interpreting alongside the other
+    scores rather than alone.
+    """
+
+    @staticmethod
+    def score(cand: SentenceCandidate, pool_counts: dict[str, int]) -> int:
+        n = len(cand.words)
+        if n == 0:
+            return 0
+        # 1 / sqrt(freq) for each word; freq=1 if not in pool.
+        total = 0.0
+        for w in cand.words:
+            f = max(1, pool_counts.get(w, 0))
+            total += 1.0 / math.sqrt(f)
+        avg_inv = total / n  # in (0, 1]
+        # Clamp + scale: a word seen 100 times -> 0.1; 10 times -> 0.32;
+        # once -> 1.0. Most sentences will sit in 0.2..0.8.
+        return int(round(100 * min(1.0, avg_inv)))
+
+
+def compute_interest(grammar: int, readability: int, coherence: int,
+                     novelty: int) -> int:
+    """Blend the four scores into a single 'interestingness' rating.
+
+    Heavy on grammar and readability so unreadable garbage cannot ride
+    novelty alone. Coherence boosts above-baseline structural fit;
+    novelty rewards rare-word combinations on top of a sound foundation.
+    """
+    base = 0.35 * grammar + 0.30 * readability + 0.20 * coherence + 0.15 * novelty
+    # Floor when grammar or readability is too low: an interesting word
+    # combination still has to actually parse.
+    if grammar < 50 or readability < 50:
+        base *= 0.5
+    return int(round(min(100.0, max(0.0, base))))
