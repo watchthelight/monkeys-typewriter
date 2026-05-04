@@ -1,0 +1,20 @@
+[package]
+name = "monkeys-native"
+version = "0.1.0"
+edition = "2021"
+description = "Rust extension for monkeys-typewriter: parallel byte generation + scan."
+license = "MIT"
+
+[lib]
+name = "monkeys_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module", "abi3-py39"] }
+rayon = "1.10"
+fastrand = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

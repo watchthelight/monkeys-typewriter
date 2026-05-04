@@ -58,10 +58,36 @@ def parse_args(argv: list[str]) -> Config:
                    help="create a timestamped subdirectory under this path "
                         "and write all outputs there")
     p.add_argument("--engine", type=str, default="bytes",
-                   choices=["choices", "bytes", "bytes-split"],
-                   help="char generation engine (default: bytes; "
-                        "bytes-split kept for benchmarking the older "
-                        "decode+str.split path)")
+                   choices=["choices", "bytes", "bytes-split", "native"],
+                   help="char generation engine (default: bytes). "
+                        "'native' requires the optional Rust extension "
+                        "and falls back to 'bytes' if not built.")
+    p.add_argument("--threads", type=int, default=0,
+                   help="thread count for the native engine "
+                        "(0 = match --workers)")
+    p.add_argument("--dictionary-profile", type=str, default="fallback",
+                   choices=["fallback", "common", "balanced", "literary",
+                            "strict"],
+                   help="real-dictionary profile (default: fallback). "
+                        "common/balanced/literary/strict require wordfreq.")
+    p.add_argument("--lexicon-mode", type=str, default="discovered",
+                   choices=["discovered", "assisted", "curated"],
+                   help="how the sentence builder draws on the lexicon. "
+                        "discovered: pure simulation (default). "
+                        "assisted: pre-seed pool from lexicon. "
+                        "curated: pool is the lexicon.")
+    p.add_argument("--min-content-word-len", type=int, default=1,
+                   help="minimum length for content-word sampling")
+    p.add_argument("--preferred-content-word-len", type=int, default=4,
+                   help="content-word length above which long-word-bias kicks in")
+    p.add_argument("--long-word-bias", type=float, default=0.0,
+                   help="0..2-ish. Multiplier on content-word weights for "
+                        "tokens longer than --preferred-content-word-len. "
+                        "0 disables (default).")
+    p.add_argument("--min-fog", type=float, default=0.0,
+                   help="minimum Gunning Fog score to save (0 disables)")
+    p.add_argument("--max-fog", type=float, default=100.0,
+                   help="maximum Gunning Fog score to save (100 disables)")
     p.add_argument("--benchmark", action="store_true",
                    help="run for --seconds then auto-stop and print stats")
     p.add_argument("--seconds", dest="benchmark_seconds", type=float, default=10.0,
@@ -110,6 +136,14 @@ def parse_args(argv: list[str]) -> Config:
         sentence_mode=args.sentence_mode,
         boundary_mode=args.boundary_mode,
         chapter_mode=args.chapter_mode,
+        dictionary_profile=args.dictionary_profile,
+        lexicon_mode=args.lexicon_mode,
+        min_content_word_len=args.min_content_word_len,
+        preferred_content_word_len=args.preferred_content_word_len,
+        long_word_bias=args.long_word_bias,
+        min_fog=args.min_fog,
+        max_fog=args.max_fog,
+        threads=args.threads,
         no_rich=args.no_rich,
         quiet=args.quiet,
         seed=args.seed,

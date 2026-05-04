@@ -37,3 +37,12 @@ runs/
 bench-runs/
 test-runs/
 tr/
+
+# Phase 7: dictionary cache
+.monkeys_cache/
+
+# Native (Rust) build artefacts
+native/target/
+*.so
+*.pyd
+*.dylib

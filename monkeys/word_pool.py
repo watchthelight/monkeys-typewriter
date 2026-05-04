@@ -19,9 +19,13 @@ import random
 
 from .pos import POSGuesser
 
+_CONTENT_TAGS = frozenset({"NOUN", "VERB", "ADJ", "ADV"})
+
 
 class WordPool:
-    def __init__(self, max_size: int, pos_guesser: POSGuesser) -> None:
+    def __init__(self, max_size: int, pos_guesser: POSGuesser,
+                 long_word_bias: float = 0.0,
+                 preferred_word_len: int = 4) -> None:
         self.max_size = max_size
         self.pos = pos_guesser
         self.counts: dict[str, int] = {}
@@ -34,6 +38,10 @@ class WordPool:
         self._pos_dirty: set[str] = set()
         self._all_words: list[str] = []
         self._all_dirty: bool = True
+        # Phase 7D: extra weight on longer content words at sample time.
+        # Function-word buckets (ART/PRON/AUX/PREP/CONJ) ignore the bias.
+        self._long_bias = max(0.0, float(long_word_bias))
+        self._pref_len = max(1, int(preferred_word_len))
 
     def add_many(self, words: list[str]) -> int:
         new_count = 0
@@ -88,8 +96,15 @@ class WordPool:
         words = list(bucket.keys())
         cum: list[float] = []
         running = 0.0
+        # Long-word bias only applies to content tags; function words
+        # (the/a/of/and/etc.) shouldn't get longer for the sake of it.
+        is_content = tag in _CONTENT_TAGS and self._long_bias > 0.0
         for w in words:
-            running += math.sqrt(bucket[w])
+            base = math.sqrt(bucket[w])
+            if is_content:
+                extra = max(0, len(w) - self._pref_len)
+                base *= (1.0 + self._long_bias * extra)
+            running += base
             cum.append(running)
         self._pos_words[tag] = words
         self._pos_cum[tag] = cum

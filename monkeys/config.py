@@ -8,10 +8,13 @@ from __future__ import annotations
 import string
 from dataclasses import dataclass
 
-VALID_ENGINES = ("choices", "bytes", "bytes-split")
+VALID_ENGINES = ("choices", "bytes", "bytes-split", "native")
 VALID_SENTENCE_MODES = ("pool", "stream", "hybrid")
 VALID_BOUNDARY_MODES = ("carry", "drop")
 VALID_CHAPTER_MODES = ("bucket", "theme", "anthology")
+VALID_DICTIONARY_PROFILES = ("fallback", "common", "balanced", "literary",
+                              "strict")
+VALID_LEXICON_MODES = ("discovered", "assisted", "curated")
 
 
 @dataclass
@@ -41,6 +44,18 @@ class Config:
     sentence_mode: str = "pool"  # "pool" | "stream" | "hybrid"
     boundary_mode: str = "carry"  # "carry" | "drop" -- token boundary handling
     chapter_mode: str = "bucket"  # "bucket" | "theme" | "anthology"
+    dictionary_profile: str = "fallback"  # see VALID_DICTIONARY_PROFILES
+    lexicon_mode: str = "discovered"  # see VALID_LEXICON_MODES
+    # Long-word bias (Phase 7D): boost content-word sampling weights by
+    # length when above the preferred threshold.
+    min_content_word_len: int = 1
+    preferred_content_word_len: int = 4
+    long_word_bias: float = 0.0   # 0 disables; 0.2 is a strong nudge
+    # FOG gates (Phase 7E). 0/100 disables.
+    min_fog: float = 0.0
+    max_fog: float = 100.0
+    # Native (Rust) engine threads; 0 means use cfg.workers.
+    threads: int = 0
     no_rich: bool = False
     quiet: bool = False
     seed: int | None = None
@@ -115,6 +130,30 @@ class Config:
                 f"chapter_mode must be one of {VALID_CHAPTER_MODES} "
                 f"(got {self.chapter_mode!r})"
             )
+        if self.dictionary_profile not in VALID_DICTIONARY_PROFILES:
+            errs.append(
+                f"dictionary_profile must be one of "
+                f"{VALID_DICTIONARY_PROFILES} (got {self.dictionary_profile!r})"
+            )
+        if self.lexicon_mode not in VALID_LEXICON_MODES:
+            errs.append(
+                f"lexicon_mode must be one of {VALID_LEXICON_MODES} "
+                f"(got {self.lexicon_mode!r})"
+            )
+        if self.long_word_bias < 0:
+            errs.append(
+                f"long_word_bias must be >= 0 (got {self.long_word_bias})"
+            )
+        if not 0 <= self.min_fog <= 100:
+            errs.append(f"min_fog must be in [0, 100] (got {self.min_fog})")
+        if not 0 <= self.max_fog <= 100:
+            errs.append(f"max_fog must be in [0, 100] (got {self.max_fog})")
+        if self.max_fog < self.min_fog:
+            errs.append(
+                f"max_fog ({self.max_fog}) must be >= min_fog ({self.min_fog})"
+            )
+        if self.threads < 0:
+            errs.append(f"threads must be >= 0 (got {self.threads})")
         for name in ("output", "jsonl", "chapter_output", "chapter_jsonl"):
             if not getattr(self, name):
                 errs.append(f"{name} must be a non-empty path")
@@ -127,9 +166,24 @@ class Config:
     def effective_engine(self) -> str:
         """Engine that will actually be used given the configured alphabet.
 
-        ``bytes`` and ``bytes-split`` require an ASCII alphabet; both fall
-        back to ``choices`` otherwise.
+        - ``bytes``/``bytes-split`` require an ASCII alphabet; both fall
+          back to ``choices`` otherwise.
+        - ``native`` requires the compiled ``monkeys_native`` module to
+          be importable; falls back to ``bytes`` otherwise.
         """
+        if self.engine == "native":
+            try:
+                import monkeys_native  # type: ignore  # noqa: F401
+                return "native"
+            except ImportError:
+                # Fall through to bytes resolution.
+                if self.alphabet:
+                    try:
+                        self.alphabet.encode("ascii")
+                        return "bytes"
+                    except UnicodeEncodeError:
+                        return "choices"
+                return "choices"
         if self.engine in ("bytes", "bytes-split"):
             try:
                 self.alphabet.encode("ascii")

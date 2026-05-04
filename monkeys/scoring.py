@@ -38,6 +38,11 @@ class SentenceCandidate:
     semantic_score: int = 0
     imageability_score: int = 0
     interest_score: int = 0
+    fog_score: float = 0.0
+    avg_word_len: float = 0.0
+    avg_content_word_len: float = 0.0
+    long_word_count: int = 0
+    complex_word_count: int = 0
     classification: str = ""
     rendered: str = ""  # cached display form -- set once by attempt_sentences
 
@@ -482,6 +487,62 @@ class SemanticScorer:
             s += 5
 
         return max(0, min(100, s))
+
+
+def compute_lexical_metrics(cand: SentenceCandidate,
+                            syllables: dict[str, int] | None = None) -> dict:
+    """Lengths, syllables, complex-word count, and Gunning Fog score.
+
+    Uses cmudict-derived syllables when available; falls back to the
+    heuristic counter from monkeys.lexicon. A "complex" word has 3+
+    syllables (Fog convention).
+    """
+    if not cand.words:
+        return {
+            "fog_score": 0.0,
+            "avg_word_len": 0.0,
+            "avg_content_word_len": 0.0,
+            "long_word_count": 0,
+            "complex_word_count": 0,
+        }
+
+    # Lazy import keeps lexicon optional for the Phase 5b code paths.
+    from .lexicon import syllables_heuristic
+    sylmap = syllables or {}
+
+    n_words = len(cand.words)
+    total_len = 0
+    content_lens: list[int] = []
+    long_count = 0
+    complex_count = 0
+    for w, p in zip(cand.words, cand.pos):
+        L = len(w)
+        total_len += L
+        if p in ("NOUN", "VERB", "ADJ", "ADV"):
+            content_lens.append(L)
+        if L >= 7:
+            long_count += 1
+        wl = w.lower()
+        syl = sylmap.get(wl) if sylmap else None
+        if syl is None:
+            syl = syllables_heuristic(wl)
+        if syl >= 3:
+            complex_count += 1
+
+    avg_word = total_len / n_words
+    avg_content = (
+        sum(content_lens) / len(content_lens) if content_lens else 0.0
+    )
+    # Gunning Fog: 0.4 * (words_per_sentence + 100*complex/n_words).
+    fog = 0.4 * (n_words + 100.0 * complex_count / n_words)
+
+    return {
+        "fog_score": round(fog, 2),
+        "avg_word_len": round(avg_word, 2),
+        "avg_content_word_len": round(avg_content, 2),
+        "long_word_count": long_count,
+        "complex_word_count": complex_count,
+    }
 
 
 def compute_interest(grammar: int, readability: int, coherence: int,

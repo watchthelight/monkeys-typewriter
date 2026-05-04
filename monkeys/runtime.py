@@ -22,6 +22,7 @@ from .dashboard import (
     process_rss_mb,
 )
 from .dictionary import DictionaryLoader
+from .lexicon import build_lexicon
 from .output import ChapterAccumulator, ResultSaver
 from .pos import POSGuesser
 from .scoring import (
@@ -32,6 +33,7 @@ from .scoring import (
     ReadabilityScorer,
     SemanticScorer,
     compute_interest,
+    compute_lexical_metrics,
 )
 from .sentence_builder import SentenceBuilder
 from .stats import GlobalStats, RateMeter, WorkerStats
@@ -48,6 +50,14 @@ def run(cfg: Config) -> None:
     if cfg.workers <= 0:
         cfg.workers = max(1, mp.cpu_count())
 
+    # Native engine has its own runtime path: single-process, Rayon
+    # threads inside Rust. Fall through to the multiprocessing path
+    # if effective_engine resolved to bytes/choices (no native module).
+    if cfg.effective_engine == "native":
+        from .native_runner import run_native
+        run_native(cfg)
+        return
+
     # Optional timestamped run directory: rebases all output paths.
     if cfg.run_dir:
         ts = _dt.datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -58,9 +68,23 @@ def run(cfg: Config) -> None:
         cfg.chapter_output = str(base / Path(cfg.chapter_output).name)
         cfg.chapter_jsonl = str(base / Path(cfg.chapter_jsonl).name)
 
-    word_set, dict_source = DictionaryLoader.load(
-        cfg.dictionary, cfg.min_token_length, cfg.max_token_length,
-    )
+    if cfg.dictionary_profile == "fallback" and not cfg.dictionary:
+        # Default path: legacy DictionaryLoader (system + embedded).
+        word_set, dict_source = DictionaryLoader.load(
+            cfg.dictionary, cfg.min_token_length, cfg.max_token_length,
+        )
+        lex = None
+    else:
+        lex = build_lexicon(
+            profile=cfg.dictionary_profile,
+            min_len=cfg.min_token_length,
+            max_len=cfg.max_token_length,
+            user_dict=cfg.dictionary,
+        )
+        word_set = lex.words
+        dict_source = (
+            f"profile={lex.profile} sources={'+'.join(lex.sources)}"
+        )
     eff_engine = cfg.effective_engine
     if not cfg.quiet:
         print(f"[monkeys] dictionary: {dict_source} ({len(word_set):,} words)",
@@ -72,7 +96,8 @@ def run(cfg: Config) -> None:
         print(
             f"[monkeys] workers: {cfg.workers}   batch_size: {cfg.batch_size:,}"
             f"   space_prob: {cfg.space_prob}   engine: {engine_note}"
-            f"   boundary: {cfg.boundary_mode}",
+            f"   boundary: {cfg.boundary_mode}"
+            f"   lexicon: {cfg.lexicon_mode}",
             file=sys.stderr,
         )
 
@@ -97,7 +122,23 @@ def run(cfg: Config) -> None:
         wid: WorkerStats(wid=wid) for wid in range(cfg.workers)
     }
     pos = POSGuesser()
-    pool = WordPool(cfg.max_word_pool, pos)
+    pool = WordPool(
+        cfg.max_word_pool, pos,
+        long_word_bias=cfg.long_word_bias,
+        preferred_word_len=cfg.preferred_content_word_len,
+    )
+    # Lexicon-mode pre-seeding. The pool just needs the vocabulary
+    # registered (so the per-POS samplers can find words); worker
+    # discoveries drive real frequencies. For curated mode we bump the
+    # initial counts so the lexicon outweighs random hits.
+    if lex is not None and cfg.lexicon_mode in ("assisted", "curated"):
+        # Single bulk insert: O(N) word adds. Avoid the old N*zipf*4
+        # blow-up that swallowed bench windows.
+        seed_count = 4 if cfg.lexicon_mode == "curated" else 1
+        if seed_count == 1:
+            pool.add_many(list(lex.words))
+        else:
+            pool.add_many(list(lex.words) * seed_count)
     if cfg.seed is not None:
         from .seeding import derive
         builder_rng = random.Random(derive(cfg.seed, "builder", 0))
@@ -200,6 +241,14 @@ def run(cfg: Config) -> None:
             cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
             cand.semantic_score = SemanticScorer.score(cand)
             cand.imageability_score = ImageabilityScorer.score(cand)
+            metrics = compute_lexical_metrics(
+                cand, lex.syllables if lex is not None else None,
+            )
+            cand.fog_score = metrics["fog_score"]
+            cand.avg_word_len = metrics["avg_word_len"]
+            cand.avg_content_word_len = metrics["avg_content_word_len"]
+            cand.long_word_count = metrics["long_word_count"]
+            cand.complex_word_count = metrics["complex_word_count"]
             cand.interest_score = compute_interest(
                 cand.score, cand.read_score,
                 cand.coherence_score, cand.novelty_score,
@@ -223,7 +272,9 @@ def run(cfg: Config) -> None:
                 gs.best_sentence = cand.rendered
                 gs.best_classification = cand.classification
 
-            if (cand.score >= cfg.save_threshold
+            # FOG gates: skip if outside the configured complexity band.
+            fog_ok = cfg.min_fog <= cand.fog_score <= cfg.max_fog
+            if (fog_ok and cand.score >= cfg.save_threshold
                     and cand.read_score >= cfg.readability_threshold):
                 if saver.save(cand, gs, cfg.workers):
                     gs.saved_sentences += 1
@@ -260,8 +311,14 @@ def run(cfg: Config) -> None:
         drain_queue(deadline)
         attempt_sentences()
 
+    # Reset the runtime clock now that startup work (lexicon load,
+    # worker spawn pickling, pool pre-seeding) is finished. Previously
+    # gs.start_time was set at GlobalStats() construction, which made
+    # short benches charge throughput for time spent on init.
+    gs.start_time = time.monotonic()
+
     bench_deadline: float | None = (
-        time.monotonic() + cfg.benchmark_seconds if cfg.benchmark else None
+        gs.start_time + cfg.benchmark_seconds if cfg.benchmark else None
     )
 
     def bench_done() -> bool:

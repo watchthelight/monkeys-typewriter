@@ -260,9 +260,17 @@ def worker_proc(wid: int,
     engine.setup(cfg, rng)
 
     binary = engine.binary
-    word_set_bytes = (
-        {w.encode("ascii") for w in word_set} if binary else None
-    )
+    if binary:
+        # Defensive: any non-ASCII word in the lexicon could never match
+        # ASCII random text anyway, so skip it rather than crash.
+        word_set_bytes = set()
+        for w in word_set:
+            try:
+                word_set_bytes.add(w.encode("ascii"))
+            except UnicodeEncodeError:
+                continue
+    else:
+        word_set_bytes = None
     min_len = max(1, cfg.min_token_length)
     max_len = max(min_len, cfg.max_token_length)
     carry = cfg.boundary_mode == "carry"

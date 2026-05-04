@@ -11,12 +11,34 @@ survivors into chapters written to disk as Markdown.
 ```bash
 git clone git@github.com:watchthelight/monkeys-typewriter.git
 cd monkeys-typewriter
-pip install -e ".[ui,mem]"   # rich UI + RSS reporting
+pip install -e ".[ui,mem,real]"   # rich UI + RSS + real dictionaries
 ```
 
-The `[ui]` extra pulls in [rich](https://github.com/Textualize/rich) for the
-live dashboard. Without it the program still runs and prints a plain-text
-status. The `[mem]` extra adds `psutil` so the final report can show RSS.
+Optional extras:
+
+- `[ui]`   -- [rich](https://github.com/Textualize/rich) live dashboard.
+- `[mem]`  -- `psutil` so the final report shows RSS.
+- `[real]` -- `wordfreq` + `cmudict` for the dictionary profiles described
+              below. Without it only the embedded fallback profile works.
+- `[dev]`  -- pytest + ruff + pyright.
+
+### Native (Rust) engine -- 24-core path
+
+The native engine wraps a Rust extension that runs the generation +
+tokenisation hot loop across a Rayon thread pool with the GIL released.
+Build it once after cloning:
+
+```bash
+pip install maturin
+cd native
+maturin build --release
+pip install --force-reinstall target/wheels/monkeys_native-*.whl
+cd ..
+python -m monkeys --engine native --threads 24 --benchmark --seconds 5
+```
+
+Native is opt-in. Without the extension installed, ``--engine native``
+falls back to ``bytes`` and prints a note in the banner.
 
 ## Run
 
@@ -82,11 +104,16 @@ A sentence is saved only when both `--save-threshold` (grammar) and
 
 | engine        | path                                              | typical chars/s* |
 |---------------|---------------------------------------------------|-----------------:|
-| `choices`     | `random.Random.choices` over a Python str list    |   ~42 M          |
-| `bytes-split` | `bytes.translate` then `decode + str.split`       |  ~218 M          |
-| `bytes`       | `bytes.translate` + `bytes.split` + lazy decode   |  ~255 M          |
+| `choices`     | `random.Random.choices` over a Python str list    |    ~46 M          |
+| `bytes-split` | `bytes.translate` then `decode + str.split`       |   ~240 M          |
+| `bytes`       | `bytes.translate` + `bytes.split` + lazy decode   |   ~259 M          |
+| `native`  (1) | Rust + Rayon, GIL released, hashbrown HashSet     |   ~285 M          |
+| `native`  (4) | "                                                 |  ~1.10 GB         |
+| `native` (12) | "                                                 |  ~2.65 GB         |
+| `native` (24) | "                                                 |  ~4.08 GB         |
 
-*4 worker processes, 100k batch, seed 42, on the bench machine.
+*4-second benches, seed 42, 100k batch (200k for native), 24-core CPU.
+The native row scales with `--threads`.
 
 `bytes` is the default. `bytes-split` is kept as an explicit choice so
 you can compare without code changes:
@@ -95,11 +122,69 @@ you can compare without code changes:
 for E in choices bytes-split bytes; do
   monkeys --engine "$E" --benchmark --seconds 5 --quiet --seed 42
 done
+for T in 1 4 12 24; do
+  monkeys --engine native --threads "$T" --batch-size 200000 \
+    --benchmark --seconds 5 --quiet --seed 42
+done
 ```
 
 `bytes` and `bytes-split` require an ASCII alphabet. With non-ASCII
 they auto-fall back to `choices`; the banner and final report print
-the actually-selected engine.
+the actually-selected engine. `native` falls back to `bytes` when the
+Rust extension is not installed.
+
+## Dictionary profiles
+
+`--dictionary-profile <name>` selects the source of the lexicon:
+
+| profile     | source                                       | typical size |
+|-------------|----------------------------------------------|-------------:|
+| `fallback`  | embedded ~3000-word list (no extras needed)  |       ~3000  |
+| `common`    | wordfreq, zipf >= 4.0                        |       ~7000  |
+| `balanced`  | wordfreq, zipf >= 3.0                        |      ~28000  |
+| `literary`  | wordfreq, zipf >= 2.0, length up to 24       |      ~80000  |
+| `strict`    | zipf >= 4.0 AND present in cmudict           |       ~7000  |
+
+`common`/`balanced`/`literary`/`strict` require `pip install
+'.[real]'` (which pulls in wordfreq + cmudict). Lexicons are pickled
+to `.monkeys_cache/` after the first build; subsequent runs reload in
+milliseconds.
+
+## Lexicon modes
+
+`--lexicon-mode <name>` controls how the sentence builder draws on the
+lexicon:
+
+- `discovered` (default) -- pure simulation. The sentence builder only
+  ever sees words the workers actually generated from random text.
+  Pure "monkeys at typewriters" purity.
+- `assisted` -- pre-seed the pool with the full lexicon at frequency 1.
+  Workers continue to discover words; their hits add to the existing
+  frequencies. Output looks more like English faster.
+- `curated` -- pool is the lexicon (with extra weight). Workers run and
+  count chars but their valid-word stream barely matters; sentences
+  draw from the dictionary. Highest-quality prose, lowest "I generated
+  this from random noise" purity.
+
+Honest note: `discovered` is the experiment in its purest form.
+`assisted` and `curated` give you Borges-flavoured nonsense in
+recognisable English much sooner.
+
+## Long-word + readability gates
+
+```
+--min-content-word-len N      # minimum length to use as a content word
+--preferred-content-word-len N  # bias kicks in above this length
+--long-word-bias FLOAT        # 0 disables; 0.3 strongly favours longer
+--min-fog FLOAT --max-fog FLOAT
+```
+
+`--long-word-bias` weights content-word sampling by `(1 + bias *
+max(0, len - preferred))`. Function words (the/a/of/and/...) ignore the
+bias entirely; pumping it up just makes nouns and verbs prefer longer
+forms. `--min-fog`/`--max-fog` gate saved sentences by their Gunning
+Fog score (computed from cmudict syllables when available, else a
+vowel-group heuristic).
 
 ## Sentence modes
 
@@ -147,8 +232,12 @@ The `monkeys/` package is split for clarity:
 | `workers.py`           | engines, byte/str scanners, `worker_proc`           |
 | `output.py`            | `DedupCache`, `ResultSaver`, `ChapterAccumulator`   |
 | `dashboard.py`         | rich panels + plain-text fallback + RSS lookup      |
-| `runtime.py`           | `run` orchestrator + final report                   |
+| `runtime.py`           | `run` orchestrator (mp path) + final report         |
+| `native_runner.py`     | single-process Rayon path -- only when native built |
+| `lexicon.py`           | wordfreq/cmudict-driven dictionary profiles + cache |
+| `seeding.py`           | blake2b-namespaced deterministic seed derivation    |
 | `__main__.py`          | argparse + entrypoint                               |
+| `native/`              | Rust crate (PyO3 + Rayon); built via maturin        |
 
 `monkeys.py` at the project root is a thin shim over `monkeys.__main__`;
 it exists only so `python monkeys.py` keeps working.

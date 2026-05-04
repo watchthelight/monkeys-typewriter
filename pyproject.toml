@@ -14,10 +14,13 @@ dependencies = []
 [project.optional-dependencies]
 ui = ["rich>=13.0"]
 mem = ["psutil>=5.9"]
+real = ["wordfreq>=3.0", "cmudict>=1.0"]
 dev = [
     "pytest>=7",
     "ruff>=0.5",
     "pyright>=1.1",
+    "wordfreq>=3.0",
+    "cmudict>=1.0",
 ]
 
 [project.scripts]

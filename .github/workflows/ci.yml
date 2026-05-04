@@ -57,3 +57,31 @@ jobs:
           pip install -e ".[dev,ui,mem]"
       - name: Pyright
         run: pyright
+
+  native:
+    runs-on: ubuntu-latest
+    continue-on-error: true   # native is optional; failures don't block
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          python -m pip install --upgrade pip
+          pip install maturin
+          pip install -e ".[dev,ui,mem,real]"
+      - name: Build native extension
+        working-directory: native
+        run: maturin build --release
+      - name: Install built wheel
+        run: pip install --force-reinstall native/target/wheels/*.whl
+      - name: Native engine smoke
+        run: |
+          python -c "import monkeys_native; print('version', monkeys_native.__version__)"
+          python -m pytest tests/test_native.py -v
+          python -m monkeys --engine native --threads 4 --batch-size 50000 \
+            --quiet --benchmark --seconds 1 --seed 1 \
+            --output /tmp/o.txt --jsonl /tmp/o.jsonl \
+            --chapter-output /tmp/c.md --chapter-jsonl /tmp/c.jsonl
