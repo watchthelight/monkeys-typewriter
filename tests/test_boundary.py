@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from monkeys.workers import _scan_bytes, _scan_str
 
-
 WORDS = {"hello", "world", "foo", "bar", "ab"}
 WORD_BYTES = {w.encode("ascii") for w in WORDS}
 
