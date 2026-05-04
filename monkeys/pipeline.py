@@ -37,7 +37,8 @@ from .scoring import (
 def score_candidate(cand: SentenceCandidate,
                     cfg: Config,
                     pool,
-                    syllables: dict[str, int] | None) -> SentenceCandidate:
+                    syllables: dict[str, int] | None,
+                    ngram_model=None) -> SentenceCandidate:
     """Run every scorer and metric helper on ``cand`` in-place.
 
     Returns the same candidate. Caller decides whether to ship it
@@ -49,6 +50,13 @@ def score_candidate(cand: SentenceCandidate,
     cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
     cand.semantic_score = SemanticScorer.score(cand)
     cand.imageability_score = ImageabilityScorer.score(cand)
+    # Phase 10A/B: collocation + semantic-role scorers.
+    from .collocation import CollocationScorer
+    from .semantic_roles import SemanticRoleScorer
+    cand.collocation_score = CollocationScorer.score(cand, ngram_model)
+    cand.semantic_role_score = SemanticRoleScorer.score(
+        cand, metaphor_mode=cfg.metaphor_mode,
+    )
     annotate_source_purity(cand, pool.discovered, cfg.lexicon_mode)
     metrics = compute_lexical_metrics(cand, syllables)
     cand.fog_score = metrics["fog_score"]
@@ -104,6 +112,11 @@ def passes_save_gates(cand: SentenceCandidate,
         reasons.append(
             f"discovered_content<{cfg.min_discovered_content_words}"
         )
+    # Phase 10A/B gates.
+    if cand.collocation_score < cfg.min_collocation:
+        reasons.append(f"collocation<{cfg.min_collocation}")
+    if cand.semantic_role_score < cfg.min_semantic_roles:
+        reasons.append(f"semantic_roles<{cfg.min_semantic_roles}")
     if cfg.reject_unknown_pos and "UNK" in cand.pos:
         reasons.append("unknown_pos")
     if cfg.require_real_clause:

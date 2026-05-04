@@ -91,6 +91,26 @@ class Config:
     phrase_strictness: str = "balanced"  # loose|balanced|strict
     # Phase 9H -- benchmark kind.
     benchmark_kind: str = "end-to-end"  # pure | end-to-end
+    # Phase 10A -- collocation scorer.
+    min_collocation: int = 0
+    collocation_model: str | None = None
+    # Phase 10B -- semantic role scorer.
+    min_semantic_roles: int = 0
+    metaphor_mode: str = "off"  # off | light | surreal
+    reject_role_mismatch: bool = False
+    # Phase 10C -- semantic generation.
+    semantic_generation: bool = False
+    semantic_generation_attempts: int = 32
+    # Phase 10D -- adaptive builder.
+    adaptive_builder: bool = False
+    adaptive_window: int = 500
+    min_strategy_weight: float = 0.02
+    # Phase 10E -- rejection logging.
+    log_rejections: int = 0
+    rejections_jsonl: str | None = None
+    # Phase 10H -- staged scoring.
+    staged_scoring: bool = True
+    score_all_candidates: bool = False
     # Native (Rust) engine threads; 0 means use cfg.workers.
     threads: int = 0
     no_rich: bool = False

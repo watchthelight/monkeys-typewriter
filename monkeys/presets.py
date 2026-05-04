@@ -23,6 +23,7 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "save_threshold": 76,
         "readability_threshold": 70,
         "min_coherence": 60,
+        "min_collocation": 45,
         "require_phrase_validity": True,
         "phrase_strictness": "loose",
     },
@@ -32,6 +33,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "min_coherence": 70,
         "min_semantic": 65,
         "min_interest": 70,
+        "min_collocation": 60,
+        "min_semantic_roles": 60,
         "min_fog": 7.0,
         "max_fog": 16.0,
         "min_avg_content_word_len": 5.0,
@@ -40,6 +43,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "require_phrase_validity": True,
         "phrase_strictness": "balanced",
         "reject_unknown_pos": True,
+        "metaphor_mode": "light",
+        "semantic_generation": True,
     },
     "strict": {
         "save_threshold": 88,
@@ -47,6 +52,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "min_coherence": 75,
         "min_semantic": 70,
         "min_interest": 75,
+        "min_collocation": 70,
+        "min_semantic_roles": 70,
         "min_fog": 8.0,
         "max_fog": 15.0,
         "min_avg_content_word_len": 5.5,
@@ -56,6 +63,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "require_phrase_validity": True,
         "phrase_strictness": "strict",
         "reject_unknown_pos": True,
+        "metaphor_mode": "off",
+        "semantic_generation": True,
     },
     "literary": {
         "dictionary_profile": "literary",
@@ -65,6 +74,9 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "min_fog": 8.0,
         "max_fog": 18.0,
         "min_interest": 72,
+        "min_collocation": 55,
+        "min_semantic_roles": 55,
+        "metaphor_mode": "light",
     },
 }
 

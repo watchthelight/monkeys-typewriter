@@ -53,15 +53,17 @@ class ResultSaver:
         if not self.dedup.add(key):
             return False
         ts = time.time()
-        # Phase 8D: txt prefix gains a source marker so manual reading
-        # of the corpus can spot how lexicon-influenced each line was.
+        # Phase 10F: txt prefix gains collocation, role, final.
         self.txt.write(
             f"[g{cand.score:>3} r{cand.read_score:>3} "
-            f"c{cand.coherence_score:>3} n{cand.novelty_score:>3} "
-            f"s{cand.semantic_score:>3} m{cand.imageability_score:>3} "
+            f"c{cand.coherence_score:>3} sem{cand.semantic_score:>3} "
+            f"role{cand.semantic_role_score:>3} "
+            f"col{cand.collocation_score:>3} "
+            f"img{cand.imageability_score:>3} "
             f"i{cand.interest_score:>3} "
+            f"f{cand.final_score:>3} "
             f"src:{int(cand.discovered_ratio*100):>3}% "
-            f"d{cand.discovered_word_count}/s{cand.seeded_word_count}] "
+            f"fog{cand.fog_score:.1f}] "
             f"{rendered}\n"
         )
         record = {
@@ -74,6 +76,8 @@ class ResultSaver:
             "semantic_score": cand.semantic_score,
             "imageability_score": cand.imageability_score,
             "interest_score": cand.interest_score,
+            "collocation_score": cand.collocation_score,
+            "semantic_role_score": cand.semantic_role_score,
             "final_score": cand.final_score,
             "fog_score": cand.fog_score,
             "avg_word_len": cand.avg_word_len,

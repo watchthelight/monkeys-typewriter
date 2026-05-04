@@ -38,6 +38,8 @@ class SentenceCandidate:
     semantic_score: int = 0
     imageability_score: int = 0
     interest_score: int = 0
+    collocation_score: int = 0   # Phase 10A
+    semantic_role_score: int = 0  # Phase 10B
     fog_score: float = 0.0
     avg_word_len: float = 0.0
     avg_content_word_len: float = 0.0
@@ -595,35 +597,47 @@ def compute_lexical_metrics(cand: SentenceCandidate,
 
 
 def compute_final_score(cand: SentenceCandidate) -> int:
-    """Phase 9G: weighted blend of every signal with phrase + source
-    penalties. Used for anthology ranking and as a tiebreaker.
+    """Phase 10F: weighted blend including collocation + semantic role.
 
     Weights (sum to 1.0):
-      interest 0.25, semantic 0.15, imageability 0.15,
-      coherence 0.15, lexical_complexity 0.10, novelty 0.10,
-      source 0.10.
+      interest        0.18
+      collocation     0.18
+      semantic_role   0.14
+      semantic        0.10
+      coherence       0.10
+      imageability    0.08
+      lexical_complex 0.06
+      source_purity   0.08
+      novelty (capped 0..70 so rare-rare doesn't dominate) 0.08
 
-    Penalties (subtracted from the blend):
-      -10 per phrase violation (caught by phrase_validator at load
-           time; the candidate carries the count via interest already)
-      - 8 per UNK token in pos
+    Penalties:
+      - 8 per UNK in pos
       - 6 if discovered_ratio < 0.20 in assisted/curated mode
+      -12 if collocation < 30 (very poor adjacent fit)
+      -10 if semantic_role < 30 (subject/verb mismatch)
     """
+    novelty_capped = min(70, cand.novelty_score)
     base = (
-        0.25 * cand.interest_score
-        + 0.15 * cand.semantic_score
-        + 0.15 * cand.imageability_score
-        + 0.15 * cand.coherence_score
-        + 0.10 * min(100, cand.long_word_count * 25
-                       + cand.complex_word_count * 15)
-        + 0.10 * cand.novelty_score
-        + 0.10 * (cand.discovered_ratio * 100)
+        0.18 * cand.interest_score
+        + 0.18 * cand.collocation_score
+        + 0.14 * cand.semantic_role_score
+        + 0.10 * cand.semantic_score
+        + 0.10 * cand.coherence_score
+        + 0.08 * cand.imageability_score
+        + 0.06 * min(100, cand.long_word_count * 25
+                          + cand.complex_word_count * 15)
+        + 0.08 * (cand.discovered_ratio * 100)
+        + 0.08 * novelty_capped
     )
-    penalty = 0
+    penalty = 0.0
     penalty += 8 * cand.pos.count("UNK")
     if (cand.source_mode in ("assisted", "curated")
             and cand.discovered_ratio < 0.20):
         penalty += 6
+    if cand.collocation_score < 30:
+        penalty += 12
+    if cand.semantic_role_score < 30:
+        penalty += 10
     score = base - penalty
     return int(round(max(0.0, min(100.0, score))))
 

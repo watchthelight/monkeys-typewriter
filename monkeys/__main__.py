@@ -179,6 +179,21 @@ def parse_args(argv: list[str]) -> Config:
     p.add_argument("--allow-geographic-names", action="store_true",
                    help="keep proper-noun place + person names from "
                         "wordfreq (default: filter them out)")
+    p.add_argument("--min-collocation", type=int, default=0,
+                   help="minimum collocation_score to save (0..100)")
+    p.add_argument("--min-semantic-roles", type=int, default=0,
+                   help="minimum semantic_role_score to save (0..100)")
+    p.add_argument("--collocation-model", type=str, default=None,
+                   help="optional JSONL bigram model path")
+    p.add_argument("--metaphor-mode", type=str, default="off",
+                   choices=["off", "light", "surreal"],
+                   help="how forgiving the semantic-role scorer is")
+    p.add_argument("--semantic-generation", action="store_true",
+                   help="have the builder prefer role-compatible word picks")
+    p.add_argument("--log-rejections", type=int, default=0,
+                   help="capture up to N rejected candidates with reasons")
+    p.add_argument("--rejections-jsonl", type=str, default=None,
+                   help="path for rejection log (default <output>.rejections.jsonl)")
     args = p.parse_args(argv)
     explicit = _explicitly_set_fields(argv)
     apply_preset(args, args.quality_preset, explicit)
@@ -237,6 +252,13 @@ def parse_args(argv: list[str]) -> Config:
         require_real_clause=args.require_real_clause,
         allow_geographic_names=args.allow_geographic_names,
         quality_preset=args.quality_preset,
+        min_collocation=args.min_collocation,
+        min_semantic_roles=args.min_semantic_roles,
+        collocation_model=args.collocation_model,
+        metaphor_mode=args.metaphor_mode,
+        semantic_generation=args.semantic_generation,
+        log_rejections=args.log_rejections,
+        rejections_jsonl=args.rejections_jsonl,
         no_rich=args.no_rich,
         quiet=args.quiet,
         seed=args.seed,
