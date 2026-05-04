@@ -38,7 +38,79 @@ from .pos import POSGuesser
 VALID_PROFILES = ("fallback", "common", "balanced", "literary", "strict")
 VALID_LEXICON_MODES = ("discovered", "assisted", "curated")
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
+
+
+# Phase 8G: words wordfreq emits in lowercase that are obvious proper
+# nouns. Filter at lexicon-build time when reject_proper_nouns=True.
+GEOGRAPHIC_NAMES = frozenset({
+    # Countries
+    "afghanistan", "albania", "algeria", "andorra", "angola", "argentina",
+    "armenia", "australia", "austria", "azerbaijan", "bahrain", "bangladesh",
+    "belarus", "belgium", "belize", "bhutan", "bolivia", "bosnia",
+    "botswana", "brazil", "brunei", "bulgaria", "burma", "burundi",
+    "cambodia", "cameroon", "canada", "chad", "chile", "china",
+    "colombia", "comoros", "congo", "croatia", "cuba", "cyprus",
+    "czechia", "denmark", "djibouti", "dominica", "ecuador", "egypt",
+    "england", "eritrea", "estonia", "ethiopia", "fiji", "finland",
+    "france", "gabon", "gambia", "georgia", "germany", "ghana",
+    "greece", "guatemala", "guinea", "guyana", "haiti", "honduras",
+    "hungary", "iceland", "india", "indonesia", "iran", "iraq",
+    "ireland", "israel", "italy", "jamaica", "japan", "jordan",
+    "kazakhstan", "kenya", "kiribati", "korea", "kosovo", "kuwait",
+    "kyrgyzstan", "laos", "latvia", "lebanon", "lesotho", "liberia",
+    "libya", "liechtenstein", "lithuania", "luxembourg", "macedonia",
+    "madagascar", "malawi", "malaysia", "maldives", "mali", "malta",
+    "mauritania", "mauritius", "mexico", "moldova", "monaco", "mongolia",
+    "montenegro", "morocco", "mozambique", "namibia", "nauru", "nepal",
+    "netherlands", "nicaragua", "niger", "nigeria", "norway", "oman",
+    "pakistan", "palau", "palestine", "panama", "paraguay", "peru",
+    "philippines", "poland", "portugal", "qatar", "romania", "russia",
+    "rwanda", "samoa", "scotland", "senegal", "serbia", "seychelles",
+    "singapore", "slovakia", "slovenia", "somalia", "spain", "srilanka",
+    "sudan", "suriname", "swaziland", "sweden", "switzerland", "syria",
+    "taiwan", "tajikistan", "tanzania", "thailand", "togo", "tonga",
+    "tunisia", "turkey", "turkmenistan", "tuvalu", "uganda", "ukraine",
+    "uruguay", "uzbekistan", "vanuatu", "venezuela", "vietnam", "wales",
+    "yemen", "zambia", "zimbabwe",
+    # Major cities
+    "amsterdam", "athens", "atlanta", "auckland", "baghdad", "bangkok",
+    "barcelona", "beijing", "beirut", "berlin", "bogota", "boston",
+    "brussels", "budapest", "cairo", "calgary", "caracas", "chicago",
+    "copenhagen", "dallas", "delhi", "denver", "detroit", "dubai",
+    "dublin", "edinburgh", "frankfurt", "geneva", "glasgow", "hanoi",
+    "havana", "helsinki", "hongkong", "houston", "istanbul", "jakarta",
+    "jerusalem", "kabul", "karachi", "kiev", "kolkata", "lagos", "lima",
+    "lisbon", "london", "madrid", "manila", "melbourne", "miami",
+    "milan", "minneapolis", "montreal", "moscow", "mumbai", "munich",
+    "nairobi", "naples", "nyc", "osaka", "oslo", "ottawa", "paris",
+    "perth", "philadelphia", "phoenix", "pittsburgh", "prague", "quebec",
+    "rio", "riyadh", "rome", "saigon", "seattle", "seoul", "shanghai",
+    "sofia", "stockholm", "sydney", "taipei", "tehran",
+    "tokyo", "toronto", "vancouver", "vienna", "warsaw", "wellington",
+    "yerevan", "zurich",
+    # Continents and regions
+    "africa", "americas", "antarctica", "arabia", "arctic", "asia",
+    "balkans", "balticstates", "caribbean", "europe",
+    "mediterranean", "middleeast", "oceania", "pacific", "patagonia",
+    "scandinavia", "siberia",
+    # Common Common First Names that wordfreq lowercases
+    "alex", "andrea", "andrew", "anna", "anne", "annie", "anthony",
+    "ben", "carol", "chris", "claire", "daniel", "david", "diana",
+    "elizabeth", "emma", "george", "grace", "harry", "henry", "ian",
+    "jack", "james", "jane", "jason", "jenny", "jessica", "joe", "john",
+    "joseph", "julia", "karen", "katherine", "kate", "kevin", "laura",
+    "linda", "lisa", "lucy", "maria", "mark", "martha", "mary",
+    "matthew", "michael", "nancy", "nicholas", "olivia", "patrick",
+    "paul", "peter", "philip", "rachel", "rebecca", "richard", "robert",
+    "sam", "sarah", "simon", "stephen", "steven", "susan", "thomas",
+    "tom", "victoria", "william", "tomas", "louis",
+    # Common surnames that wordfreq lowercases
+    "anderson", "brown", "clark", "davis", "garcia", "harris", "jackson",
+    "johnson", "jones", "lewis", "lopez", "martin", "martinez", "miller",
+    "moore", "robinson", "rodriguez", "smith", "taylor", "thompson",
+    "walker", "white", "williams", "wilson", "wright", "young",
+})
 
 
 @dataclass
@@ -263,8 +335,16 @@ def _build_words(profile: str, min_len: int, max_len: int,
 def build_lexicon(profile: str = "fallback",
                   min_len: int = 1, max_len: int = 18,
                   user_dict: str | None = None,
-                  use_cache: bool = True) -> Lexicon:
-    """Build (or reload from cache) a Lexicon for the given profile."""
+                  use_cache: bool = True,
+                  reject_proper_nouns: bool = True,
+                  allow_geographic_names: bool = False) -> Lexicon:
+    """Build (or reload from cache) a Lexicon for the given profile.
+
+    With ``reject_proper_nouns=True`` (default), the curated
+    ``GEOGRAPHIC_NAMES`` set is removed from the result. The profile
+    'fallback' is unaffected because the embedded list is hand-curated.
+    Pass ``allow_geographic_names=True`` to keep them.
+    """
     if profile not in VALID_PROFILES:
         raise ValueError(f"unknown profile: {profile!r}")
 
@@ -274,6 +354,8 @@ def build_lexicon(profile: str = "fallback",
     if _try_cmudict() is not None:
         available_sources.append("cmudict")
     src_tuple = tuple(available_sources)
+    if reject_proper_nouns and not allow_geographic_names:
+        src_tuple = src_tuple + ("noproper",)
 
     cache_path = _cache_dir() / _cache_key(
         profile, min_len, max_len, user_dict, src_tuple,
@@ -284,6 +366,13 @@ def build_lexicon(profile: str = "fallback",
             return cached
 
     freq, syllables, sources = _build_words(profile, min_len, max_len, user_dict)
+    if profile != "fallback" and reject_proper_nouns and not allow_geographic_names:
+        before = len(freq)
+        freq = {w: z for w, z in freq.items() if w not in GEOGRAPHIC_NAMES}
+        syllables = {w: v for w, v in syllables.items() if w in freq}
+        removed = before - len(freq)
+        if removed:
+            sources.append(f"-proper:{removed}")
     pos_guesser = POSGuesser()
     pos_map = {w: pos_guesser.guess(w) for w in freq}
     words = set(freq.keys())

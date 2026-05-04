@@ -8,7 +8,21 @@ import string
 import sys
 
 from .config import Config
+from .presets import VALID_PRESETS, apply_preset
 from .runtime import run
+
+
+def _explicitly_set_fields(argv: list[str]) -> set[str]:
+    """Walk argv and return the dest names of every long flag that
+    appeared. Used by apply_preset so explicit CLI flags always
+    override preset values.
+    """
+    out: set[str] = set()
+    for a in argv:
+        if a.startswith("--"):
+            name = a.split("=", 1)[0][2:]
+            out.add(name.replace("-", "_"))
+    return out
 
 
 def parse_args(argv: list[str]) -> Config:
@@ -112,7 +126,41 @@ def parse_args(argv: list[str]) -> Config:
                    help="silence the dashboard; still saves output")
     p.add_argument("--seed", type=int, default=None,
                    help="seed for worker RNGs (deterministic across runs)")
+    p.add_argument("--quality-preset", type=str, default=None,
+                   choices=list(VALID_PRESETS),
+                   help="apply a curated bundle of save-gate values "
+                        "(fast/balanced/prose/strict/literary). Explicit "
+                        "CLI flags override preset values.")
+    p.add_argument("--min-coherence", type=int, default=0,
+                   help="minimum coherence score to save (0..100)")
+    p.add_argument("--min-semantic", type=int, default=0,
+                   help="minimum semantic score to save (0..100)")
+    p.add_argument("--min-imageability", type=int, default=0,
+                   help="minimum imageability score to save (0..100)")
+    p.add_argument("--min-interest", type=int, default=0,
+                   help="minimum interest score to save (0..100)")
+    p.add_argument("--min-avg-word-len", type=float, default=0.0,
+                   help="minimum average word length per saved sentence")
+    p.add_argument("--min-avg-content-word-len", type=float, default=0.0,
+                   help="minimum average content-word length per saved sentence")
+    p.add_argument("--min-long-words", type=int, default=0,
+                   help="minimum count of words >= 7 chars in a saved sentence")
+    p.add_argument("--min-complex-words", type=int, default=0,
+                   help="minimum count of 3+-syllable words in a saved sentence")
+    p.add_argument("--min-discovered-ratio", type=float, default=0.0,
+                   help="minimum ratio of discovered (vs seeded) words to save")
+    p.add_argument("--min-discovered-content-words", type=int, default=0,
+                   help="minimum number of discovered content words to save")
+    p.add_argument("--reject-unknown-pos", action="store_true",
+                   help="reject candidates that contain UNK-tagged tokens")
+    p.add_argument("--require-real-clause", action="store_true",
+                   help="apply clause.clause_violations to gate saves")
+    p.add_argument("--allow-geographic-names", action="store_true",
+                   help="keep proper-noun place + person names from "
+                        "wordfreq (default: filter them out)")
     args = p.parse_args(argv)
+    explicit = _explicitly_set_fields(argv)
+    apply_preset(args, args.quality_preset, explicit)
     return Config(
         workers=args.workers,
         batch_size=args.batch_size,
@@ -148,6 +196,20 @@ def parse_args(argv: list[str]) -> Config:
         max_fog=args.max_fog,
         threads=args.threads,
         native_counts_limit=args.native_counts_limit,
+        min_coherence=args.min_coherence,
+        min_semantic=args.min_semantic,
+        min_imageability=args.min_imageability,
+        min_interest=args.min_interest,
+        min_avg_word_len=args.min_avg_word_len,
+        min_avg_content_word_len=args.min_avg_content_word_len,
+        min_long_words=args.min_long_words,
+        min_complex_words=args.min_complex_words,
+        min_discovered_ratio=args.min_discovered_ratio,
+        min_discovered_content_words=args.min_discovered_content_words,
+        reject_unknown_pos=args.reject_unknown_pos,
+        require_real_clause=args.require_real_clause,
+        allow_geographic_names=args.allow_geographic_names,
+        quality_preset=args.quality_preset,
         no_rich=args.no_rich,
         quiet=args.quiet,
         seed=args.seed,

@@ -71,6 +71,8 @@ def run(cfg: Config) -> None:
             min_len=cfg.min_token_length,
             max_len=cfg.max_token_length,
             user_dict=cfg.dictionary,
+            reject_proper_nouns=cfg.reject_proper_nouns,
+            allow_geographic_names=cfg.allow_geographic_names,
         )
         word_set = lex.words
         dict_source = (
