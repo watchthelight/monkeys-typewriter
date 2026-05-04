@@ -18,13 +18,69 @@ from __future__ import annotations
 import collections
 import random
 
-from .pos import PHRASE_NEXT, TEMPLATES, POSGuesser
+from .pos import PHRASE_NEXT, TEMPLATES, POSGuesser, verb_categories
 from .scoring import SentenceCandidate
 from .word_pool import WordPool
 
 # Possessive determiners that work in NP -> POSS NOUN. These are tagged
 # PRON by the guesser, so we list them explicitly here.
 _POSS_DETS = ("my", "your", "his", "her", "its", "our", "their")
+
+# Subject feature -> allowed AUX set, for agreement-aware VP build.
+# Keys: ("number", "person") -> auxiliaries that agree with that subject.
+_AUX_BY_FEATURES: dict[tuple[str, int], frozenset[str]] = {
+    ("sg", 1): frozenset({
+        "am", "was", "have", "had", "do", "did",
+        "can", "could", "will", "would",
+        "may", "might", "must", "shall", "should",
+    }),
+    ("sg", 3): frozenset({
+        "is", "was", "has", "had", "does", "did",
+        "can", "could", "will", "would",
+        "may", "might", "must", "should",
+    }),
+    ("pl", 1): frozenset({
+        "are", "were", "have", "had", "do", "did",
+        "can", "could", "will", "would",
+        "may", "might", "must", "should",
+    }),
+    ("pl", 3): frozenset({
+        "are", "were", "have", "had", "do", "did",
+        "can", "could", "will", "would",
+        "may", "might", "must", "should",
+    }),
+    # 2nd person ("you") takes plural-style agreement regardless of number.
+    ("any", 2): frozenset({
+        "are", "were", "have", "had", "do", "did",
+        "can", "could", "will", "would",
+        "may", "might", "must", "should",
+    }),
+}
+
+_PRONOUN_FEATURES: dict[str, tuple[str, int]] = {
+    "i": ("sg", 1), "we": ("pl", 1),
+    "you": ("any", 2),
+    "he": ("sg", 3), "she": ("sg", 3), "it": ("sg", 3),
+    "they": ("pl", 3),
+}
+
+
+def _noun_features(noun: str) -> tuple[str, int]:
+    """Heuristic number/person for a bare noun. Plural-s -> plural; else
+    treat as singular. Always 3rd person."""
+    if (len(noun) > 3 and noun.endswith("s")
+            and not noun.endswith("ss")):
+        return ("pl", 3)
+    return ("sg", 3)
+
+
+def _aux_for_features(features: tuple[str, int]) -> frozenset[str]:
+    """Return the allowed AUX set for the given subject features.
+
+    Plural agreement covers both (pl, 1) and (pl, 3); 2nd-person 'you'
+    takes plural-style auxiliaries regardless of true number.
+    """
+    return _AUX_BY_FEATURES.get(features, _AUX_BY_FEATURES[("pl", 3)])
 
 
 class SentenceBuilder:
@@ -128,21 +184,33 @@ class SentenceBuilder:
         return SentenceCandidate(words=words, pos=pos_seq,
                                  template_name="random")
 
-    # -- mini grammar (NP, VP, PP) -- #
+    # -- mini grammar (NP, VP, PP) -- agreement-aware -- #
 
     def _build_grammar(self) -> SentenceCandidate | None:
-        """S -> NP VP [PP] | NP AUX (ADJ | NP)."""
+        """S -> NP VP [PP] | NP linking-AUX (ADJ | NP).
+
+        ``_np`` returns ``(words, pos, features)`` where features is the
+        agreement tuple. ``_vp`` consumes the features so the auxiliary
+        and verb selection match the subject.
+        """
         np = self._np()
         if np is None:
             return None
-        if self.rng.random() < 0.18:
-            # NP AUX (ADJ | NP) -- "the cat is happy"
-            aux = self.pool.sample_pos("AUX", self.rng)
+        np_words, np_pos, features = np
+
+        if self.rng.random() < 0.20:
+            # NP AUX (ADJ | NP). Linking-only AUX, agreement-aware.
+            allowed = _aux_for_features(features) & {
+                "is", "am", "are", "was", "were", "seems", "seem",
+                "feels", "feel", "looks", "look", "sounds", "sound",
+            }
+            if not allowed:
+                allowed = _aux_for_features(features)
+            aux = self.pool.sample_pos_filtered("AUX", set(allowed), self.rng)
             if aux is None:
                 return None
-            words, ptags = list(np[0]), list(np[1])
-            words.append(aux)
-            ptags.append("AUX")
+            words = list(np_words) + [aux]
+            ptags = list(np_pos) + ["AUX"]
             if self.rng.random() < 0.6:
                 adj = self.pool.sample_pos("ADJ", self.rng)
                 if adj is None:
@@ -158,12 +226,12 @@ class SentenceBuilder:
             return SentenceCandidate(words=words, pos=ptags,
                                      template_name="grammar:NP-AUX-X")
 
-        vp = self._vp()
+        vp = self._vp(features)
         if vp is None:
             return None
-        words = list(np[0]) + list(vp[0])
-        ptags = list(np[1]) + list(vp[1])
-        if self.rng.random() < 0.45:
+        words = list(np_words) + list(vp[0])
+        ptags = list(np_pos) + list(vp[1])
+        if self.rng.random() < 0.40:
             pp = self._pp()
             if pp is not None:
                 words.extend(pp[0])
@@ -171,10 +239,13 @@ class SentenceBuilder:
         return SentenceCandidate(words=words, pos=ptags,
                                  template_name="grammar:NP-VP")
 
-    def _np(self) -> tuple[list[str], list[str]] | None:
-        """NP -> ART [ADJ] NOUN | PRON | POSS NOUN."""
+    def _np(self):
+        """NP -> ART [ADJ] NOUN | PRON | POSS NOUN.
+
+        Returns ``(words, pos, (number, person))`` or None.
+        """
         r = self.rng.random()
-        if r < 0.65:
+        if r < 0.62:
             art = self.pool.sample_pos("ART", self.rng)
             if art is None:
                 return None
@@ -190,7 +261,7 @@ class SentenceBuilder:
                 return None
             words.append(n)
             ptags.append("NOUN")
-            return words, ptags
+            return words, ptags, _noun_features(n)
         if r < 0.85:
             # Bare subject pronoun.
             for _ in range(8):
@@ -198,24 +269,33 @@ class SentenceBuilder:
                                          prefer_frequent=False)
                 if p is None:
                     return None
-                if p in ("i", "you", "he", "she", "it", "we", "they"):
-                    return [p], ["PRON"]
+                if p in _PRONOUN_FEATURES:
+                    return [p], ["PRON"], _PRONOUN_FEATURES[p]
             return None
-        # POSS NOUN.
+        # POSS NOUN. Possessive determiner doesn't change agreement; the
+        # NOUN dictates number/person.
         det = self.rng.choice(_POSS_DETS)
         if det not in self.pool.counts:
             return None
         n = self.pool.sample_pos("NOUN", self.rng)
         if n is None:
             return None
-        return [det, n], ["PRON", "NOUN"]
+        return [det, n], ["PRON", "NOUN"], _noun_features(n)
 
-    def _vp(self) -> tuple[list[str], list[str]] | None:
-        """VP -> [AUX] VERB [NP] [ADV]."""
+    def _vp(self, features: tuple[str, int]) -> tuple[list[str], list[str]] | None:
+        """VP -> [AUX] VERB [NP|ADV|PP] -- shape depends on verb category.
+
+        Auxiliaries are filtered by subject features. Verbs are picked
+        first; the verb's subcategory then determines whether the VP
+        takes a direct object, an adverb, or nothing.
+        """
         words: list[str] = []
         ptags: list[str] = []
-        if self.rng.random() < 0.35:
-            aux = self.pool.sample_pos("AUX", self.rng)
+        if self.rng.random() < 0.30:
+            allowed = _aux_for_features(features)
+            aux = self.pool.sample_pos_filtered(
+                "AUX", set(allowed), self.rng,
+            )
             if aux is None:
                 return None
             words.append(aux)
@@ -225,16 +305,30 @@ class SentenceBuilder:
             return None
         words.append(v)
         ptags.append("VERB")
-        if self.rng.random() < 0.45:
+
+        cats = verb_categories(v)
+        if "transitive" in cats and self.rng.random() < 0.55:
             np2 = self._np()
             if np2 is not None:
                 words.extend(np2[0])
                 ptags.extend(np2[1])
-        elif self.rng.random() < 0.40:
+        elif "intransitive" in cats and self.rng.random() < 0.40:
             adv = self.pool.sample_pos("ADV", self.rng)
             if adv is not None:
                 words.append(adv)
                 ptags.append("ADV")
+        elif "linking" in cats:
+            # Linking VP usually wants ADJ or NP complement.
+            if self.rng.random() < 0.6:
+                adj = self.pool.sample_pos("ADJ", self.rng)
+                if adj is not None:
+                    words.append(adj)
+                    ptags.append("ADJ")
+            else:
+                np2 = self._np()
+                if np2 is not None:
+                    words.extend(np2[0])
+                    ptags.extend(np2[1])
         return words, ptags
 
     def _pp(self) -> tuple[list[str], list[str]] | None:

@@ -116,3 +116,23 @@ class WordPool:
             self._all_words = list(self.counts.keys())
             self._all_dirty = False
         return rng.choice(self._all_words)
+
+    def sample_pos_filtered(self, tag: str, allowed: set[str],
+                            rng: random.Random) -> str | None:
+        """Sample from a tag bucket, restricted to ``allowed`` words.
+
+        Used by the agreement-aware grammar builder so that, e.g.,
+        ``"i"`` can pick from ``{"am","was","do","did",...}`` rather
+        than the full AUX bucket.
+        """
+        bucket = self.by_pos.get(tag)
+        if not bucket:
+            return None
+        # Intersect at sample time -- typically O(min(bucket, allowed)).
+        if len(allowed) < len(bucket):
+            cand = [w for w in allowed if w in bucket]
+        else:
+            cand = [w for w in bucket if w in allowed]
+        if not cand:
+            return None
+        return rng.choice(cand)

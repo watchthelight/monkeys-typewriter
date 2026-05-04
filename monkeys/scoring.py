@@ -35,6 +35,8 @@ class SentenceCandidate:
     read_score: int = 0
     coherence_score: int = 0
     novelty_score: int = 0
+    semantic_score: int = 0
+    imageability_score: int = 0
     interest_score: int = 0
     classification: str = ""
     rendered: str = ""  # cached display form -- set once by attempt_sentences
@@ -363,15 +365,143 @@ class NoveltyScorer:
         return int(round(100 * min(1.0, avg_inv)))
 
 
+class ImageabilityScorer:
+    """How concrete and visual is the sentence?
+
+    Averaged from per-word concreteness ratings: 100 for known concrete
+    nouns/verbs, 0 for known abstract ones, 50 for unknowns. Measures
+    "can you picture it" rather than correctness.
+    """
+
+    @staticmethod
+    def score(cand: SentenceCandidate) -> int:
+        # Imported locally to avoid a circular at module-load time.
+        from .pos import (
+            ABSTRACT_NOUNS,
+            ABSTRACT_VERBS,
+            CONCRETE_NOUNS,
+            CONCRETE_VERBS,
+        )
+        total = 0.0
+        weight = 0
+        for w, p in zip(cand.words, cand.pos):
+            wl = w.lower()
+            if p == "NOUN":
+                if wl in CONCRETE_NOUNS:
+                    total += 100
+                elif wl in ABSTRACT_NOUNS:
+                    total += 0
+                else:
+                    total += 50
+                weight += 1
+            elif p == "VERB":
+                if wl in CONCRETE_VERBS:
+                    total += 90
+                elif wl in ABSTRACT_VERBS:
+                    total += 10
+                else:
+                    total += 50
+                weight += 1
+            elif p == "ADJ":
+                # Adjectives are mid-imageability by default.
+                total += 55
+                weight += 1
+        if weight == 0:
+            return 50
+        return int(round(total / weight))
+
+
+class SemanticScorer:
+    """Type-consistency check.
+
+    Mostly checks whether the subject is the kind of thing the verb
+    expects. "the rock thinks" loses points; "the dog thinks" doesn't.
+    Conservative: missing data leaves the score at the neutral 60.
+    """
+
+    @staticmethod
+    def score(cand: SentenceCandidate) -> int:
+        from .pos import (
+            ABSTRACT_NOUNS,
+            ANIMATE_NOUNS,
+            ANIMATE_PRONOUNS,
+            CONCRETE_NOUNS,
+            CONCRETE_VERBS,
+            SENTIENT_VERBS,
+        )
+        s = 60
+        n = len(cand.words)
+        if n < 2:
+            return s
+
+        # First subject (NOUN or PRON) and first true VERB.
+        subj_idx = next(
+            (i for i, p in enumerate(cand.pos) if p in ("NOUN", "PRON")),
+            -1,
+        )
+        verb_idx = next(
+            (i for i, p in enumerate(cand.pos) if p == "VERB"),
+            -1,
+        )
+        if subj_idx < 0 or verb_idx < 0:
+            return s
+        subj_word = cand.words[subj_idx].lower()
+        verb_word = cand.words[verb_idx].lower()
+
+        # Animacy of subject. None = unknown -> no signal.
+        if cand.pos[subj_idx] == "PRON":
+            subj_animate: bool | None = subj_word in ANIMATE_PRONOUNS
+        elif subj_word in ANIMATE_NOUNS:
+            subj_animate = True
+        elif subj_word in CONCRETE_NOUNS:
+            subj_animate = False
+        elif subj_word in ABSTRACT_NOUNS:
+            subj_animate = False
+        else:
+            subj_animate = None
+
+        if verb_word in SENTIENT_VERBS:
+            if subj_animate is True:
+                s += 18
+            elif subj_animate is False:
+                s -= 25  # "the rock thinks" -- funny, but lower semantic score
+        elif verb_word in CONCRETE_VERBS:
+            # Physical actions: animate subject preferred, but inanimate
+            # is OK in many cases ("the river flows").
+            if subj_animate is True:
+                s += 8
+
+        # Reward sentences that mostly stay in one register (concrete
+        # subject + concrete verb, abstract subject + abstract verb).
+        if subj_word in CONCRETE_NOUNS and verb_word in CONCRETE_VERBS:
+            s += 5
+        elif subj_word in ABSTRACT_NOUNS and verb_word in {"is", "was", "be",
+                                                            "becomes",
+                                                            "remains",
+                                                            "seems"}:
+            s += 5
+
+        return max(0, min(100, s))
+
+
 def compute_interest(grammar: int, readability: int, coherence: int,
-                     novelty: int) -> int:
-    """Blend the four scores into a single 'interestingness' rating.
+                     novelty: int, semantic: int = 60,
+                     imageability: int = 50) -> int:
+    """Blend six scores into a single 'interestingness' rating.
 
     Heavy on grammar and readability so unreadable garbage cannot ride
-    novelty alone. Coherence boosts above-baseline structural fit;
-    novelty rewards rare-word combinations on top of a sound foundation.
+    novelty alone. Coherence and semantic_score boost above-baseline
+    structural and type fit; novelty rewards rare words; imageability
+    rewards concrete imagery over thin abstractions.
     """
-    base = 0.35 * grammar + 0.30 * readability + 0.20 * coherence + 0.15 * novelty
+    base = (
+        0.25 * grammar
+        + 0.25 * readability
+        + 0.15 * coherence
+        + 0.10 * novelty
+        + 0.10 * semantic
+        + 0.15 * imageability
+    )
     # Floor when grammar or readability is too low: an interesting word
     # combination still has to actually parse.
     if grammar < 50 or readability < 50:

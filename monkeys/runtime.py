@@ -27,8 +27,10 @@ from .pos import POSGuesser
 from .scoring import (
     CoherenceScorer,
     GrammarScorer,
+    ImageabilityScorer,
     NoveltyScorer,
     ReadabilityScorer,
+    SemanticScorer,
     compute_interest,
 )
 from .sentence_builder import SentenceBuilder
@@ -105,7 +107,7 @@ def run(cfg: Config) -> None:
     saver = ResultSaver(cfg.output, cfg.jsonl, append=cfg.append)
     chapters = ChapterAccumulator(
         cfg.sentences_per_chapter, cfg.chapter_output, cfg.chapter_jsonl, pos,
-        append=cfg.append,
+        append=cfg.append, mode=cfg.chapter_mode,
     )
     rates: dict[str, RateMeter] = {
         "chars": RateMeter(5.0),
@@ -196,9 +198,12 @@ def run(cfg: Config) -> None:
             cand.read_score = ReadabilityScorer.score(cand)
             cand.coherence_score = CoherenceScorer.score(cand)
             cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
+            cand.semantic_score = SemanticScorer.score(cand)
+            cand.imageability_score = ImageabilityScorer.score(cand)
             cand.interest_score = compute_interest(
                 cand.score, cand.read_score,
                 cand.coherence_score, cand.novelty_score,
+                cand.semantic_score, cand.imageability_score,
             )
             cand.classification = GrammarScorer.classify(cand.score)
             cand.rendered = GrammarScorer.render(cand.words)
@@ -233,7 +238,8 @@ def run(cfg: Config) -> None:
                         gs.best_read_sentence = cand.rendered
                         gs.best_read_classification = cand.classification
                     if chapters.add(cand.rendered, cand.score, cand.read_score,
-                                    cand.classification, cand.words):
+                                    cand.classification, cand.words,
+                                    cand.interest_score):
                         gs.chapters_written = chapters.chapter_count
                 else:
                     gs.duplicate_sentences += 1
