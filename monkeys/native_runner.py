@@ -169,10 +169,26 @@ def run_native(cfg: Config) -> None:
     # total wall time per shard stays ~constant.
     base_shard_batches = max(20, int(40_000 / max(1, cfg.batch_size // 1000)))
 
-    # Master seed for native shards. Each shard increments a counter so
-    # successive calls don't repeat.
-    base_seed = cfg.seed if cfg.seed is not None else int(time.time() * 1e6) & 0xFFFFFFFF
+    # Master seed for native shards. We seed the scanner once; per-shard
+    # rng state lives inside the scanner now (Phase 8A).
+    base_seed = cfg.seed if cfg.seed is not None else int(time.time() * 1e6) & 0xFFFFFFFFFFFFFFFF
     shard_counter = itertools.count()
+
+    # Persistent NativeScanner (Phase 8A): the dictionary, rayon thread
+    # pool, and per-thread RNG/buffer/tail state are built once and
+    # reused across every scan_shard call.
+    scanner = monkeys_native.NativeScanner(
+        seed=base_seed,
+        batch_size=cfg.batch_size,
+        threads=threads,
+        table=list(table),
+        dict_words=dict_words,
+        min_len=cfg.min_token_length,
+        max_len=cfg.max_token_length,
+        boundary_carry=cfg.boundary_mode == "carry",
+        recent_cap=200,
+        counts_limit=cfg.native_counts_limit,
+    )
 
     def attempt_sentences() -> None:
         for _ in range(cfg.sentence_attempts_per_tick):
@@ -235,21 +251,9 @@ def run_native(cfg: Config) -> None:
         return bench_deadline is not None and time.monotonic() >= bench_deadline
 
     def run_one_shard() -> None:
-        i = next(shard_counter)
-        seed = (base_seed * 1_000_003 + i) & 0xFFFFFFFFFFFFFFFF
+        next(shard_counter)  # bump counter for telemetry continuity
         t0 = time.monotonic()
-        res = monkeys_native.scan_batches(
-            seed=seed,
-            batch_size=cfg.batch_size,
-            batches_per_thread=base_shard_batches,
-            threads=threads,
-            table=list(table),
-            dict_words=dict_words,
-            min_len=cfg.min_token_length,
-            max_len=cfg.max_token_length,
-            boundary_carry=cfg.boundary_mode == "carry",
-            recent_cap=200,
-        )
+        res = scanner.scan_shard(base_shard_batches)
         dt = max(1e-6, time.monotonic() - t0)
         gs.total_chars += res["chars"]
         gs.total_batches += res["batches"]
@@ -268,12 +272,18 @@ def run_native(cfg: Config) -> None:
             ws.valid += res["valid"] // max(1, threads)
             ws.last_update = time.monotonic()
             ws.chars_per_sec = per_t_chars / dt
+        # Phase 8B: feed real valid-word counts into the pool so that
+        # discovered-mode native engines actually grow the pool from
+        # the random-text distribution, not just the recent sample.
+        valid_counts = res.get("valid_counts") or {}
+        if valid_counts:
+            pool.add_counts(valid_counts, source="discovered")
         recent = res.get("recent") or []
         if recent:
-            pool.add_many(recent)
-            longest = max(recent, key=len, default="")
-            if len(longest) > len(gs.longest_word):
-                gs.longest_word = longest
+            builder.append_stream(recent)
+        longest = res.get("longest") or ""
+        if longest and len(longest) > len(gs.longest_word):
+            gs.longest_word = longest
 
     try:
         if dashboard.use_rich and Live is not None:

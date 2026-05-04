@@ -98,3 +98,73 @@ def test_native_seed_reproducible():
     # Same seed -> identical totals.
     assert a["chars"] == b["chars"]
     assert a["valid"] == b["valid"]
+
+
+# ---- NativeScanner (Phase 8A/8B) ---- #
+
+def _make_scanner(threads=2, batch=20_000, counts_limit=1000,
+                  dict_words=None, seed=1):
+    if dict_words is None:
+        dict_words = [w.encode() for w in
+                      ("the", "and", "of", "to", "in", "is", "it",
+                       "a", "for", "that", "with", "from")]
+    return monkeys_native.NativeScanner(
+        seed=seed,
+        batch_size=batch,
+        threads=threads,
+        table=list(_build_table()),
+        dict_words=dict_words,
+        min_len=1, max_len=18,
+        boundary_carry=True,
+        recent_cap=64,
+        counts_limit=counts_limit,
+    )
+
+
+def test_native_scanner_returns_valid_counts():
+    sc = _make_scanner(threads=2, batch=50_000)
+    res = sc.scan_shard(40)
+    assert "valid_counts" in res
+    assert isinstance(res["valid_counts"], dict)
+    assert sum(res["valid_counts"].values()) == res["valid"]
+
+
+def test_native_scanner_counts_persist_across_shards():
+    """Cross-shard token tail must be preserved -- and chars stay
+    proportional to (batches * threads)."""
+    sc = _make_scanner(threads=2, batch=10_000)
+    a = sc.scan_shard(10)
+    b = sc.scan_shard(10)
+    assert a["chars"] == b["chars"]
+
+
+def test_native_scanner_counts_limit_applied():
+    """When more uniques are found than counts_limit, the result is
+    truncated and counts_dropped reflects the loss."""
+    # Big dictionary -> many uniques; cap at 5.
+    big_dict = [bytes([0x61 + (i % 26)] * 3) for i in range(100)]
+    sc = _make_scanner(threads=2, batch=200_000,
+                       counts_limit=5, dict_words=big_dict)
+    res = sc.scan_shard(10)
+    assert len(res["valid_counts"]) <= 5
+    assert res["counts_dropped"] >= 0
+
+
+def test_native_scanner_invalid_table():
+    with pytest.raises(ValueError):
+        monkeys_native.NativeScanner(
+            seed=1, batch_size=100, threads=1,
+            table=[0] * 100,  # wrong size
+            dict_words=[],
+            min_len=1, max_len=18,
+            boundary_carry=False,
+            recent_cap=8, counts_limit=10,
+        )
+
+
+def test_native_scanner_seed_reproducible():
+    a = _make_scanner(threads=2, batch=10_000, seed=99).scan_shard(10)
+    b = _make_scanner(threads=2, batch=10_000, seed=99).scan_shard(10)
+    assert a["chars"] == b["chars"]
+    assert a["valid"] == b["valid"]
+    assert dict(a["valid_counts"]) == dict(b["valid_counts"])

@@ -65,6 +65,9 @@ def parse_args(argv: list[str]) -> Config:
     p.add_argument("--threads", type=int, default=0,
                    help="thread count for the native engine "
                         "(0 = match --workers)")
+    p.add_argument("--native-counts-limit", type=int, default=5000,
+                   help="cap on unique valid-word counts returned per "
+                        "native shard (0 = unlimited)")
     p.add_argument("--dictionary-profile", type=str, default="fallback",
                    choices=["fallback", "common", "balanced", "literary",
                             "strict"],
@@ -144,6 +147,7 @@ def parse_args(argv: list[str]) -> Config:
         min_fog=args.min_fog,
         max_fog=args.max_fog,
         threads=args.threads,
+        native_counts_limit=args.native_counts_limit,
         no_rich=args.no_rich,
         quiet=args.quiet,
         seed=args.seed,
