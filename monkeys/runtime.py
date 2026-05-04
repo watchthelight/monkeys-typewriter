@@ -343,11 +343,12 @@ def run(cfg: Config) -> None:
         chapters.close()
         if partial:
             gs.chapters_written = chapters.chapter_count
-        print_final_report(cfg, gs, chapters.chapter_count, interrupted)
+        print_final_report(cfg, gs, chapters.chapter_count, interrupted,
+                           pool=pool)
 
 
 def print_final_report(cfg: Config, gs: GlobalStats, chapter_count: int,
-                       interrupted: bool) -> None:
+                       interrupted: bool, pool=None) -> None:
     lines: list[str] = []
     lines.append("")
     lines.append("=" * 64)
@@ -364,6 +365,20 @@ def print_final_report(cfg: Config, gs: GlobalStats, chapter_count: int,
     lines.append(f"  workers used         : {cfg.workers}")
     lines.append(f"  engine               : {cfg.effective_engine}")
     lines.append(f"  boundary mode        : {cfg.boundary_mode}")
+    lines.append(f"  dictionary profile   : {cfg.dictionary_profile}")
+    lines.append(f"  lexicon mode         : {cfg.lexicon_mode}")
+    if cfg.quality_preset:
+        lines.append(f"  quality preset       : {cfg.quality_preset}")
+    if pool is not None:
+        disc_uniq = len(pool.discovered)
+        seed_uniq = len(pool.seeded)
+        ratio = (disc_uniq / max(1, pool.unique)) if pool.unique else 0.0
+        lines.append(
+            f"  pool unique          : {fmt_int(pool.unique)}  "
+            f"(discovered: {fmt_int(disc_uniq)}, "
+            f"seeded: {fmt_int(seed_uniq)}, "
+            f"discovered ratio: {ratio:.1%})"
+        )
     lines.append(f"  total chars          : {fmt_int(gs.total_chars)}")
     lines.append(f"  avg chars/sec        : {fmt_rate(avg_cps)}")
     lines.append(f"  total batches        : {fmt_int(gs.total_batches)}")

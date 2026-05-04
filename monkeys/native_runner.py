@@ -327,4 +327,5 @@ def run_native(cfg: Config) -> None:
         if partial:
             gs.chapters_written = chapters.chapter_count
         from .runtime import print_final_report
-        print_final_report(cfg, gs, chapters.chapter_count, interrupted)
+        print_final_report(cfg, gs, chapters.chapter_count, interrupted,
+                           pool=pool)

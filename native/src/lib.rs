@@ -51,7 +51,7 @@ fn scan_local(
 
     let scan_end = if carry {
         if buf[n - 1] != SPACE {
-            match buf.iter().rposition(|&b| b == SPACE) {
+            match memchr::memrchr(SPACE, &buf[..n]) {
                 Some(last_space) => {
                     tail_out.clear();
                     tail_out.extend_from_slice(&buf[last_space + 1..n]);
@@ -77,10 +77,10 @@ fn scan_local(
             i += 1;
             continue;
         }
-        let mut j = i;
-        while j < scan_end && buf[j] != SPACE {
-            j += 1;
-        }
+        let j = match memchr::memchr(SPACE, &buf[i..scan_end]) {
+            Some(rel) => i + rel,
+            None => scan_end,
+        };
         *tokens += 1;
         let tlen = j - i;
         if tlen >= min_len && tlen <= max_len {
