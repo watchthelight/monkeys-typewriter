@@ -15,6 +15,9 @@ VALID_CHAPTER_MODES = ("bucket", "theme", "anthology")
 VALID_DICTIONARY_PROFILES = ("fallback", "common", "balanced", "literary",
                               "strict")
 VALID_LEXICON_MODES = ("discovered", "assisted", "curated")
+VALID_NATIVE_COUNT_MODES = ("full", "top", "sampled", "none")
+VALID_BENCHMARK_KINDS = ("pure", "end-to-end")
+VALID_PHRASE_STRICTNESS = ("loose", "balanced", "strict")
 
 
 @dataclass
@@ -74,8 +77,20 @@ class Config:
     allow_geographic_names: bool = False
     # Phase 8F -- quality preset name (applied during parse_args).
     quality_preset: str | None = None
-    # Phase 8B -- native counts cap (0 = unlimited).
+    # Phase 8B / 9B -- native counts emission.
+    # native_count_mode: full | top | sampled | none
     native_counts_limit: int = 5000
+    native_count_mode: str = "top"
+    native_counts_min_freq: int = 1
+    unsafe_no_discovered_counts: bool = False
+    # Phase 9G -- final score weights.
+    final_score_weights: tuple[float, ...] = ()  # empty = use defaults
+    # Phase 9D -- phrase-aware grammar v2.
+    grammar_builder_version: int = 2
+    require_phrase_validity: bool = False
+    phrase_strictness: str = "balanced"  # loose|balanced|strict
+    # Phase 9H -- benchmark kind.
+    benchmark_kind: str = "end-to-end"  # pure | end-to-end
     # Native (Rust) engine threads; 0 means use cfg.workers.
     threads: int = 0
     no_rich: bool = False
@@ -200,6 +215,42 @@ class Config:
             errs.append(
                 f"native_counts_limit must be >= 0 "
                 f"(got {self.native_counts_limit})"
+            )
+        if self.native_count_mode not in VALID_NATIVE_COUNT_MODES:
+            errs.append(
+                f"native_count_mode must be one of "
+                f"{VALID_NATIVE_COUNT_MODES} "
+                f"(got {self.native_count_mode!r})"
+            )
+        if self.native_counts_min_freq < 1:
+            errs.append(
+                f"native_counts_min_freq must be >= 1 "
+                f"(got {self.native_counts_min_freq})"
+            )
+        # Phase 9B: discovered mode without counts is dishonest.
+        if (self.lexicon_mode == "discovered"
+                and self.native_count_mode == "none"
+                and not self.unsafe_no_discovered_counts):
+            errs.append(
+                "lexicon_mode='discovered' with native_count_mode='none' "
+                "would prevent the pool from learning anything; pass "
+                "--unsafe-no-discovered-counts to allow it anyway."
+            )
+        if self.benchmark_kind not in VALID_BENCHMARK_KINDS:
+            errs.append(
+                f"benchmark_kind must be one of {VALID_BENCHMARK_KINDS} "
+                f"(got {self.benchmark_kind!r})"
+            )
+        if self.phrase_strictness not in VALID_PHRASE_STRICTNESS:
+            errs.append(
+                f"phrase_strictness must be one of "
+                f"{VALID_PHRASE_STRICTNESS} "
+                f"(got {self.phrase_strictness!r})"
+            )
+        if self.grammar_builder_version not in (1, 2):
+            errs.append(
+                f"grammar_builder_version must be 1 or 2 "
+                f"(got {self.grammar_builder_version})"
             )
         for name in ("output", "jsonl", "chapter_output", "chapter_jsonl"):
             if not getattr(self, name):

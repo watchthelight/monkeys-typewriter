@@ -82,6 +82,27 @@ def parse_args(argv: list[str]) -> Config:
     p.add_argument("--native-counts-limit", type=int, default=5000,
                    help="cap on unique valid-word counts returned per "
                         "native shard (0 = unlimited)")
+    p.add_argument("--native-count-mode", type=str, default="top",
+                   choices=["full", "top", "sampled", "none"],
+                   help="how the native engine reports valid-word counts "
+                        "back to Python (default: top)")
+    p.add_argument("--unsafe-no-discovered-counts", action="store_true",
+                   help="allow lexicon_mode=discovered with "
+                        "native_count_mode=none (intentionally pointless)")
+    p.add_argument("--benchmark-kind", type=str, default="end-to-end",
+                   choices=["pure", "end-to-end"],
+                   help="benchmark scope: 'pure' skips scoring/saving for "
+                        "raw-engine speed; 'end-to-end' runs the full "
+                        "pipeline (default).")
+    p.add_argument("--require-phrase-validity", action="store_true",
+                   help="enable phrase-level validation as a save gate")
+    p.add_argument("--phrase-strictness", type=str, default="balanced",
+                   choices=["loose", "balanced", "strict"],
+                   help="how aggressively phrase rules reject candidates")
+    p.add_argument("--grammar-builder-version", type=int, default=2,
+                   choices=[1, 2],
+                   help="sentence-builder grammar version "
+                        "(2 = phrase-aware, default)")
     p.add_argument("--dictionary-profile", type=str, default="fallback",
                    choices=["fallback", "common", "balanced", "literary",
                             "strict"],
@@ -196,6 +217,12 @@ def parse_args(argv: list[str]) -> Config:
         max_fog=args.max_fog,
         threads=args.threads,
         native_counts_limit=args.native_counts_limit,
+        native_count_mode=args.native_count_mode,
+        unsafe_no_discovered_counts=args.unsafe_no_discovered_counts,
+        benchmark_kind=args.benchmark_kind,
+        require_phrase_validity=args.require_phrase_validity,
+        phrase_strictness=args.phrase_strictness,
+        grammar_builder_version=args.grammar_builder_version,
         min_coherence=args.min_coherence,
         min_semantic=args.min_semantic,
         min_imageability=args.min_imageability,

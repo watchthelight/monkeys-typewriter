@@ -43,6 +43,7 @@ fn scan_local(
     counts: &mut HashMap<Vec<u8>, u64>,
     recent: &mut Vec<Vec<u8>>,
     recent_cap: usize,
+    collect_counts: bool,
 ) {
     let n = buf.len();
     if n == 0 {
@@ -92,12 +93,14 @@ fn scan_local(
                     longest_tok.clear();
                     longest_tok.extend_from_slice(tok);
                 }
-                let entry = counts.entry(tok.to_vec()).or_insert(0);
-                *entry += 1;
+                if collect_counts {
+                    let entry = counts.entry(tok.to_vec()).or_insert(0);
+                    *entry += 1;
+                }
                 // Recent sample: capped *globally* by recent_cap; the
                 // caller will trim further if multiple threads each
-                // contribute. We let the per-thread cap be at most the
-                // global cap so a single thread can't hog it all.
+                // contribute. Per-thread cap is at most the global
+                // cap so a single thread can't hog it all.
                 if recent.len() < recent_cap {
                     recent.push(tok.to_vec());
                 }
@@ -208,7 +211,7 @@ fn scan_batches(
                             &mut local_tokens, &mut local_valid,
                             &mut local_longest, &mut local_longest_tok,
                             &mut local_counts, &mut local_recent,
-                            recent_cap,
+                            recent_cap, true,
                         );
                     } else {
                         scan_local(
@@ -217,7 +220,7 @@ fn scan_batches(
                             &mut local_tokens, &mut local_valid,
                             &mut local_longest, &mut local_longest_tok,
                             &mut local_counts, &mut local_recent,
-                            recent_cap,
+                            recent_cap, true,
                         );
                     }
                 }
@@ -284,6 +287,7 @@ struct NativeScanner {
     boundary_carry: bool,
     recent_cap: usize,
     counts_limit: usize,
+    collect_counts: bool,
     dict: HashSet<Vec<u8>>,
     pool: ThreadPool,
     states: Vec<Mutex<ThreadState>>,
@@ -293,6 +297,9 @@ struct NativeScanner {
 impl NativeScanner {
     #[new]
     #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (seed, batch_size, threads, table, dict_words,
+        min_len, max_len, boundary_carry, recent_cap, counts_limit,
+        collect_counts = true))]
     fn new(
         seed: u64,
         batch_size: usize,
@@ -304,6 +311,7 @@ impl NativeScanner {
         boundary_carry: bool,
         recent_cap: usize,
         counts_limit: usize,
+        collect_counts: bool,
     ) -> PyResult<Self> {
         if table.len() != 256 {
             return Err(pyo3::exceptions::PyValueError::new_err(
@@ -345,6 +353,7 @@ impl NativeScanner {
             boundary_carry,
             recent_cap,
             counts_limit,
+            collect_counts,
             dict: dict_words.into_iter().collect(),
             pool,
             states,
@@ -373,6 +382,7 @@ impl NativeScanner {
         let max_len = self.max_len;
         let carry = self.boundary_carry;
         let batch_size = self.batch_size;
+        let collect_counts = self.collect_counts;
         // Per-thread cap on the recent-words contribution so 1 hot
         // thread can't take the whole budget.
         let per_thread_recent =
@@ -397,35 +407,37 @@ impl NativeScanner {
                         translate_inplace(&mut state.buf, table);
                         local_chars += batch_size as u64;
 
-                        if carry && !state.tail.is_empty() {
+                        // Phase 9A: split disjoint field borrows so the
+                        // hot no-tail path scans state.buf in place.
+                        // The clone-to-snapshot was a borrow-checker
+                        // appeasement that cost us a 200KB memcpy per
+                        // batch on 24 threads.
+                        let ThreadState { buf, tail, .. } = state;
+                        if carry && !tail.is_empty() {
                             let mut combined =
-                                Vec::with_capacity(state.tail.len() + state.buf.len());
-                            combined.extend_from_slice(&state.tail);
-                            combined.extend_from_slice(&state.buf);
+                                Vec::with_capacity(tail.len() + buf.len());
+                            combined.extend_from_slice(tail);
+                            combined.extend_from_slice(buf);
                             scan_local(
-                                &combined, &mut state.tail, carry,
+                                &combined, tail, carry,
                                 dict, min_len, max_len,
                                 &mut local_tokens, &mut local_valid,
                                 &mut local_longest, &mut local_longest_tok,
                                 &mut local_counts, &mut local_recent,
-                                per_thread_recent,
+                                per_thread_recent, collect_counts,
                             );
                         } else {
-                            // SAFETY-style note: scan_local takes &[u8]
-                            // and mutates only its tail_out + counters;
-                            // borrowing state.buf immutably while
-                            // state.tail is borrowed mutably is fine.
-                            let buf_view: &[u8] = &state.buf;
-                            // Clone-on-write to satisfy the borrow checker
-                            // without changing scan_local's signature.
-                            let snapshot = buf_view.to_vec();
+                            // No carried tail: scan in place. tail is
+                            // empty here so scan_local will only ever
+                            // *write* the (still empty or new partial)
+                            // tail back into it.
                             scan_local(
-                                &snapshot, &mut state.tail, carry,
+                                buf, tail, carry,
                                 dict, min_len, max_len,
                                 &mut local_tokens, &mut local_valid,
                                 &mut local_longest, &mut local_longest_tok,
                                 &mut local_counts, &mut local_recent,
-                                per_thread_recent,
+                                per_thread_recent, collect_counts,
                             );
                         }
                     }

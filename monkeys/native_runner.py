@@ -176,6 +176,24 @@ def run_native(cfg: Config) -> None:
     base_seed = cfg.seed if cfg.seed is not None else int(time.time() * 1e6) & 0xFFFFFFFFFFFFFFFF
     shard_counter = itertools.count()
 
+    # Phase 9B: count modes drive both the per-shard counts_limit cap
+    # and whether Rust collects counts at all. "none" can skip the
+    # HashMap maintenance entirely for pure-throughput runs.
+    if cfg.native_count_mode == "full":
+        eff_counts_limit = 0          # no truncation
+        collect_counts = True
+    elif cfg.native_count_mode == "top":
+        eff_counts_limit = cfg.native_counts_limit
+        collect_counts = True
+    elif cfg.native_count_mode == "sampled":
+        # Sampled = collect everything in Rust, then sub-sample in
+        # Python before merging into the pool.
+        eff_counts_limit = 0
+        collect_counts = True
+    else:  # "none"
+        eff_counts_limit = 0
+        collect_counts = False
+
     # Persistent NativeScanner (Phase 8A): the dictionary, rayon thread
     # pool, and per-thread RNG/buffer/tail state are built once and
     # reused across every scan_shard call.
@@ -189,7 +207,8 @@ def run_native(cfg: Config) -> None:
         max_len=cfg.max_token_length,
         boundary_carry=cfg.boundary_mode == "carry",
         recent_cap=200,
-        counts_limit=cfg.native_counts_limit,
+        counts_limit=eff_counts_limit,
+        collect_counts=collect_counts,
     )
 
     def attempt_sentences() -> None:
@@ -274,10 +293,18 @@ def run_native(cfg: Config) -> None:
             ws.valid += res["valid"] // max(1, threads)
             ws.last_update = time.monotonic()
             ws.chars_per_sec = per_t_chars / dt
-        # Phase 8B: feed real valid-word counts into the pool so that
-        # discovered-mode native engines actually grow the pool from
-        # the random-text distribution, not just the recent sample.
+        # Phase 8B/9B: feed real valid-word counts into the pool.
+        # Sampled mode trims to native_counts_limit unique entries.
         valid_counts = res.get("valid_counts") or {}
+        if cfg.native_count_mode == "sampled" and valid_counts:
+            limit = cfg.native_counts_limit or len(valid_counts)
+            if len(valid_counts) > limit:
+                # Random sub-sample (deterministic given the seed).
+                import random as _r
+                rng_local = _r.Random(base_seed)
+                keys = list(valid_counts.keys())
+                rng_local.shuffle(keys)
+                valid_counts = {k: valid_counts[k] for k in keys[:limit]}
         if valid_counts:
             pool.add_counts(valid_counts, source="discovered")
         recent = res.get("recent") or []
@@ -287,6 +314,12 @@ def run_native(cfg: Config) -> None:
         if longest and len(longest) > len(gs.longest_word):
             gs.longest_word = longest
 
+    pure_bench = cfg.benchmark and cfg.benchmark_kind == "pure"
+
+    def maybe_score():
+        if not pure_bench:
+            attempt_sentences()
+
     try:
         if dashboard.use_rich and Live is not None:
             with Live(dashboard.render_layout(),
@@ -295,21 +328,21 @@ def run_native(cfg: Config) -> None:
                       screen=False, transient=False) as live:
                 while True:
                     run_one_shard()
-                    attempt_sentences()
+                    maybe_score()
                     live.update(dashboard.render_layout())
                     if bench_done():
                         break
         elif cfg.quiet:
             while True:
                 run_one_shard()
-                attempt_sentences()
+                maybe_score()
                 if bench_done():
                     break
         else:
             last_print = 0.0
             while True:
                 run_one_shard()
-                attempt_sentences()
+                maybe_score()
                 now = time.monotonic()
                 if now - last_print >= 1.0:
                     sys.stderr.write("\033[2J\033[H" if sys.stderr.isatty() else "\n")
