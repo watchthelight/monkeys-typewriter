@@ -147,7 +147,8 @@ def run_native(cfg: Config) -> None:
         builder_rng = random.Random(derive(cfg.seed, "builder", 0))
     else:
         builder_rng = random.Random()
-    builder = SentenceBuilder(pool, pos, builder_rng)
+    builder = SentenceBuilder(pool, pos, builder_rng,
+                              grammar_version=cfg.grammar_builder_version)
     saver = ResultSaver(cfg.output, cfg.jsonl, append=cfg.append)
     chapters = ChapterAccumulator(
         cfg.sentences_per_chapter, cfg.chapter_output, cfg.chapter_jsonl, pos,
@@ -249,7 +250,7 @@ def run_native(cfg: Config) -> None:
                         gs.best_read_classification = cand.classification
                     if chapters.add(cand.rendered, cand.score, cand.read_score,
                                     cand.classification, cand.words,
-                                    cand.interest_score):
+                                    cand.final_score or cand.interest_score):
                         gs.chapters_written = chapters.chapter_count
                 else:
                     gs.duplicate_sentences += 1

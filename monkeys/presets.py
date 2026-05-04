@@ -23,6 +23,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "save_threshold": 76,
         "readability_threshold": 70,
         "min_coherence": 60,
+        "require_phrase_validity": True,
+        "phrase_strictness": "loose",
     },
     "prose": {
         "save_threshold": 84,
@@ -35,6 +37,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "min_avg_content_word_len": 5.0,
         "min_long_words": 1,
         "require_real_clause": True,
+        "require_phrase_validity": True,
+        "phrase_strictness": "balanced",
         "reject_unknown_pos": True,
     },
     "strict": {
@@ -49,6 +53,8 @@ QUALITY_PRESETS: dict[str, dict[str, object]] = {
         "min_long_words": 1,
         "min_complex_words": 1,
         "require_real_clause": True,
+        "require_phrase_validity": True,
+        "phrase_strictness": "strict",
         "reject_unknown_pos": True,
     },
     "literary": {

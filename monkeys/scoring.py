@@ -52,6 +52,7 @@ class SentenceCandidate:
     discovered_content_word_count: int = 0
     seeded_content_word_count: int = 0
     discovered_ratio: float = 0.0
+    final_score: int = 0  # Phase 9G
     classification: str = ""
     rendered: str = ""  # cached display form -- set once by attempt_sentences
 
@@ -591,6 +592,40 @@ def compute_lexical_metrics(cand: SentenceCandidate,
         "long_word_count": long_count,
         "complex_word_count": complex_count,
     }
+
+
+def compute_final_score(cand: SentenceCandidate) -> int:
+    """Phase 9G: weighted blend of every signal with phrase + source
+    penalties. Used for anthology ranking and as a tiebreaker.
+
+    Weights (sum to 1.0):
+      interest 0.25, semantic 0.15, imageability 0.15,
+      coherence 0.15, lexical_complexity 0.10, novelty 0.10,
+      source 0.10.
+
+    Penalties (subtracted from the blend):
+      -10 per phrase violation (caught by phrase_validator at load
+           time; the candidate carries the count via interest already)
+      - 8 per UNK token in pos
+      - 6 if discovered_ratio < 0.20 in assisted/curated mode
+    """
+    base = (
+        0.25 * cand.interest_score
+        + 0.15 * cand.semantic_score
+        + 0.15 * cand.imageability_score
+        + 0.15 * cand.coherence_score
+        + 0.10 * min(100, cand.long_word_count * 25
+                       + cand.complex_word_count * 15)
+        + 0.10 * cand.novelty_score
+        + 0.10 * (cand.discovered_ratio * 100)
+    )
+    penalty = 0
+    penalty += 8 * cand.pos.count("UNK")
+    if (cand.source_mode in ("assisted", "curated")
+            and cand.discovered_ratio < 0.20):
+        penalty += 6
+    score = base - penalty
+    return int(round(max(0.0, min(100.0, score))))
 
 
 def compute_interest(grammar: int, readability: int, coherence: int,

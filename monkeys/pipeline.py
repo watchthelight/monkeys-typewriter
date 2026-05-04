@@ -28,6 +28,7 @@ from .scoring import (
     SemanticScorer,
     SentenceCandidate,
     annotate_source_purity,
+    compute_final_score,
     compute_interest,
     compute_lexical_metrics,
 )
@@ -60,6 +61,7 @@ def score_candidate(cand: SentenceCandidate,
         cand.coherence_score, cand.novelty_score,
         cand.semantic_score, cand.imageability_score,
     )
+    cand.final_score = compute_final_score(cand)
     cand.classification = GrammarScorer.classify(cand.score)
     cand.rendered = GrammarScorer.render(cand.words)
     return cand
@@ -109,5 +111,10 @@ def passes_save_gates(cand: SentenceCandidate,
         violations = clause_violations(cand)
         if violations:
             reasons.append("clause:" + ",".join(violations))
+    if cfg.require_phrase_validity:
+        from .phrase_validator import phrase_violations
+        pv = phrase_violations(cand, cfg.phrase_strictness)
+        if pv:
+            reasons.append("phrase:" + ",".join(pv))
 
     return (len(reasons) == 0, reasons)

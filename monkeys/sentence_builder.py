@@ -18,6 +18,17 @@ from __future__ import annotations
 import collections
 import random
 
+from .features import (
+    DO_SUPPORT_AUX,
+    MODAL_AUX,
+    MOTION_PREPS,
+    MOTION_VERBS,
+    PERFECT_AUX,
+    PROGRESSIVE_AUX,
+    _looks_gerund,
+    _looks_past,
+    _looks_plural,
+)
 from .pos import PHRASE_NEXT, TEMPLATES, POSGuesser, verb_categories
 from .scoring import SentenceCandidate
 from .word_pool import WordPool
@@ -85,13 +96,51 @@ def _aux_for_features(features: tuple[str, int]) -> frozenset[str]:
 
 class SentenceBuilder:
     def __init__(self, pool: WordPool, pos: POSGuesser,
-                 rng: random.Random) -> None:
+                 rng: random.Random,
+                 grammar_version: int = 2) -> None:
         self.pool = pool
         self.pos = pos
         self.rng = rng
+        self.grammar_version = grammar_version
         # Stream-mode buffer: last N valid words in arrival order.
         # Maintained externally via append_stream().
         self.stream: collections.deque[str] = collections.deque(maxlen=400)
+
+    # -- feature-aware sampling helpers (Phase 9D) -- #
+
+    def _sample_filtered(self, tag: str, predicate, n_tries: int = 8):
+        last = None
+        for _ in range(n_tries):
+            w = self.pool.sample_pos(tag, self.rng)
+            if w is None:
+                return None
+            last = w
+            if predicate(w):
+                return w
+        # Couldn't satisfy filter; return last sample (best effort).
+        return last
+
+    def _sample_singular_noun(self):
+        if self.grammar_version == 1:
+            return self.pool.sample_pos("NOUN", self.rng)
+        return self._sample_filtered(
+            "NOUN", lambda w: not _looks_plural(w),
+        )
+
+    def _sample_base_verb(self):
+        if self.grammar_version == 1:
+            return self.pool.sample_pos("VERB", self.rng)
+        return self._sample_filtered(
+            "VERB",
+            lambda w: not _looks_past(w) and not _looks_gerund(w),
+        )
+
+    def _sample_motion_prep(self):
+        if self.grammar_version == 1:
+            return self.pool.sample_pos("PREP", self.rng)
+        return self._sample_filtered(
+            "PREP", lambda w: w in MOTION_PREPS,
+        )
 
     # ------------------------------------------------------------------ #
     # Pool-mode entrypoint                                               #
@@ -256,7 +305,12 @@ class SentenceBuilder:
                 if adj is not None:
                     words.append(adj)
                     ptags.append("ADJ")
-            n = self.pool.sample_pos("NOUN", self.rng)
+            # Phase 9D: when the article is "a"/"an", demand a singular
+            # noun. Avoids "a senators" / "an inches".
+            if self.grammar_version >= 2 and art in ("a", "an"):
+                n = self._sample_singular_noun()
+            else:
+                n = self.pool.sample_pos("NOUN", self.rng)
             if n is None:
                 return None
             words.append(n)
@@ -291,6 +345,7 @@ class SentenceBuilder:
         """
         words: list[str] = []
         ptags: list[str] = []
+        chosen_aux: str | None = None
         if self.rng.random() < 0.30:
             allowed = _aux_for_features(features)
             aux = self.pool.sample_pos_filtered(
@@ -300,7 +355,21 @@ class SentenceBuilder:
                 return None
             words.append(aux)
             ptags.append("AUX")
-        v = self.pool.sample_pos("VERB", self.rng)
+            chosen_aux = aux
+        # Phase 9D: pick the verb form that agrees with the auxiliary.
+        if self.grammar_version >= 2 and chosen_aux is not None:
+            if chosen_aux in DO_SUPPORT_AUX or chosen_aux in MODAL_AUX:
+                v = self._sample_base_verb()
+            elif chosen_aux in PROGRESSIVE_AUX:
+                v = self._sample_filtered(
+                    "VERB", lambda w: _looks_gerund(w) or _looks_past(w),
+                )
+            elif chosen_aux in PERFECT_AUX:
+                v = self._sample_filtered("VERB", _looks_past)
+            else:
+                v = self.pool.sample_pos("VERB", self.rng)
+        else:
+            v = self.pool.sample_pos("VERB", self.rng)
         if v is None:
             return None
         words.append(v)
@@ -317,6 +386,18 @@ class SentenceBuilder:
             if adv is not None:
                 words.append(adv)
                 ptags.append("ADV")
+        # Phase 9D: motion verbs prefer motion prepositions; followed
+        # by a noun phrase via PP. Skip in v1 to preserve old behaviour.
+        elif (self.grammar_version >= 2 and v in MOTION_VERBS
+              and self.rng.random() < 0.45):
+            prep = self._sample_motion_prep()
+            if prep is not None:
+                words.append(prep)
+                ptags.append("PREP")
+                np_pp = self._np()
+                if np_pp is not None:
+                    words.extend(np_pp[0])
+                    ptags.extend(np_pp[1])
         elif "linking" in cats:
             # Linking VP usually wants ADJ or NP complement.
             if self.rng.random() < 0.6:

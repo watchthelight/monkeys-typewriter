@@ -74,6 +74,7 @@ class ResultSaver:
             "semantic_score": cand.semantic_score,
             "imageability_score": cand.imageability_score,
             "interest_score": cand.interest_score,
+            "final_score": cand.final_score,
             "fog_score": cand.fog_score,
             "avg_word_len": cand.avg_word_len,
             "avg_content_word_len": cand.avg_content_word_len,
