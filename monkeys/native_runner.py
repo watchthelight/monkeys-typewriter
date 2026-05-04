@@ -29,18 +29,8 @@ from .dashboard import (
 from .dictionary import DictionaryLoader
 from .lexicon import build_lexicon
 from .output import ChapterAccumulator, ResultSaver
+from .pipeline import passes_save_gates, score_candidate
 from .pos import POSGuesser
-from .scoring import (
-    CoherenceScorer,
-    GrammarScorer,
-    ImageabilityScorer,
-    NoveltyScorer,
-    ReadabilityScorer,
-    SemanticScorer,
-    annotate_source_purity,
-    compute_interest,
-    compute_lexical_metrics,
-)
 from .seeding import derive
 from .sentence_builder import SentenceBuilder
 from .stats import GlobalStats, RateMeter, WorkerStats
@@ -189,26 +179,7 @@ def run_native(cfg: Config) -> None:
             cand = builder.build()
             if cand is None:
                 return
-            cand.score = GrammarScorer.score(cand)
-            cand.read_score = ReadabilityScorer.score(cand)
-            cand.coherence_score = CoherenceScorer.score(cand)
-            cand.novelty_score = NoveltyScorer.score(cand, pool.counts)
-            cand.semantic_score = SemanticScorer.score(cand)
-            cand.imageability_score = ImageabilityScorer.score(cand)
-            annotate_source_purity(cand, pool.discovered, cfg.lexicon_mode)
-            metrics = compute_lexical_metrics(cand, syllables)
-            cand.fog_score = metrics["fog_score"]
-            cand.avg_word_len = metrics["avg_word_len"]
-            cand.avg_content_word_len = metrics["avg_content_word_len"]
-            cand.long_word_count = metrics["long_word_count"]
-            cand.complex_word_count = metrics["complex_word_count"]
-            cand.interest_score = compute_interest(
-                cand.score, cand.read_score,
-                cand.coherence_score, cand.novelty_score,
-                cand.semantic_score, cand.imageability_score,
-            )
-            cand.classification = GrammarScorer.classify(cand.score)
-            cand.rendered = GrammarScorer.render(cand.words)
+            score_candidate(cand, cfg, pool, syllables)
             gs.candidate_sentences += 1
             rates["sent"].add(1)
 
@@ -225,9 +196,8 @@ def run_native(cfg: Config) -> None:
                 gs.best_sentence = cand.rendered
                 gs.best_classification = cand.classification
 
-            fog_ok = cfg.min_fog <= cand.fog_score <= cfg.max_fog
-            if (fog_ok and cand.score >= cfg.save_threshold
-                    and cand.read_score >= cfg.readability_threshold):
+            ok, _reasons = passes_save_gates(cand, cfg)
+            if ok:
                 if saver.save(cand, gs, threads):
                     gs.saved_sentences += 1
                     rates["saved"].add(1)

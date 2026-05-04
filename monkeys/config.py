@@ -54,6 +54,28 @@ class Config:
     # FOG gates (Phase 7E). 0/100 disables.
     min_fog: float = 0.0
     max_fog: float = 100.0
+    # Phase 8E -- additional save gates. 0/0.0 disables each.
+    min_coherence: int = 0
+    min_semantic: int = 0
+    min_imageability: int = 0
+    min_interest: int = 0
+    min_avg_word_len: float = 0.0
+    min_avg_content_word_len: float = 0.0
+    min_long_words: int = 0
+    min_complex_words: int = 0
+    # Phase 8D -- source-purity gates.
+    min_discovered_ratio: float = 0.0
+    min_discovered_content_words: int = 0
+    # Phase 8H -- structural gates.
+    reject_unknown_pos: bool = False
+    require_real_clause: bool = False
+    # Phase 8G -- proper-noun rejection in real-dictionary profiles.
+    reject_proper_nouns: bool = True
+    allow_geographic_names: bool = False
+    # Phase 8F -- quality preset name (applied during parse_args).
+    quality_preset: str | None = None
+    # Phase 8B -- native counts cap (0 = unlimited).
+    native_counts_limit: int = 5000
     # Native (Rust) engine threads; 0 means use cfg.workers.
     threads: int = 0
     no_rich: bool = False
@@ -154,6 +176,31 @@ class Config:
             )
         if self.threads < 0:
             errs.append(f"threads must be >= 0 (got {self.threads})")
+        # Phase 8E numeric gates.
+        for name in ("min_coherence", "min_semantic", "min_imageability",
+                     "min_interest"):
+            v = getattr(self, name)
+            if not 0 <= v <= 100:
+                errs.append(f"{name} must be in [0, 100] (got {v})")
+        for name in ("min_avg_word_len", "min_avg_content_word_len"):
+            v = getattr(self, name)
+            if v < 0:
+                errs.append(f"{name} must be >= 0 (got {v})")
+        for name in ("min_long_words", "min_complex_words",
+                     "min_discovered_content_words"):
+            v = getattr(self, name)
+            if v < 0:
+                errs.append(f"{name} must be >= 0 (got {v})")
+        if not 0 <= self.min_discovered_ratio <= 1.0:
+            errs.append(
+                f"min_discovered_ratio must be in [0, 1] "
+                f"(got {self.min_discovered_ratio})"
+            )
+        if self.native_counts_limit < 0:
+            errs.append(
+                f"native_counts_limit must be >= 0 "
+                f"(got {self.native_counts_limit})"
+            )
         for name in ("output", "jsonl", "chapter_output", "chapter_jsonl"):
             if not getattr(self, name):
                 errs.append(f"{name} must be a non-empty path")
